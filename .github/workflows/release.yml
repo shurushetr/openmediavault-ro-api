@@ -74,6 +74,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Upload .deb Artifact
+        if: github.server_url == 'https://github.com'
         uses: actions/upload-artifact@v4
         with:
           name: openmediavault-ro-api-deb
