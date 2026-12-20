@@ -13,14 +13,14 @@
  */
 class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
 {
-    private const PLUGIN_VERSION = "1.0.2-1";
+    private const PLUGIN_VERSION = "1.1.0-1";
     private const CACHE_FILE = "/run/openmediavault-ro-api.cache";
     private const STATUS_FILE = "/run/openmediavault-ro-api.status.json";
     private const LOG_FILE = "/var/log/openmediavault-ro-api.log";
     private const MAX_LOG_BYTES = 1048576; // 1 MiB
 
     private array $subRpcErrors = [];
-    private string $currentClientIp = "127.0.0.1";
+    private string $currentClientIp = "";
     private string $currentAuditMode = "errors_only";
 
     public function getName()
@@ -42,7 +42,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         ]);
         $db = \OMV\Config\Database::getInstance();
         $cfg = $db->getAssoc("conf.service.roapi");
-        foreach (["allow_omv_extras", "allow_rpc_inspect", "allow_logs", "allow_diagnostics"] as $newKey) {
+        foreach (["allow_users", "allow_omv_extras", "allow_rpc_inspect", "allow_logs", "allow_diagnostics"] as $newKey) {
             if (!array_key_exists($newKey, $cfg)) {
                 $cfg[$newKey] = true;
             }
@@ -66,6 +66,10 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             $regenerated = true;
         }
         $params['regeneratetoken'] = false;
+        if (!array_key_exists('allow_users', $params)) {
+            $existing = $object->getAssoc();
+            $params['allow_users'] = array_key_exists('allow_users', $existing) ? (bool)$existing['allow_users'] : true;
+        }
 
         $object->setAssoc($params);
         $db->set($object);
@@ -103,7 +107,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
 
         $this->currentAuditMode = (string)($cfg['auditlog'] ?? 'errors_only');
         $failDelayMs = max(0, min(5000, (int)($cfg['faildelayms'] ?? 200)));
-        $clientIp = $this->normalizeIp((string)($params['_client_ip'] ?? '127.0.0.1'));
+        $clientIp = $this->normalizeIp((string)($params['_client_ip'] ?? ''));
         $this->currentClientIp = $clientIp;
 
         if (empty($cfg['enable'])) {
@@ -114,7 +118,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             );
         }
 
-        $allowedIps = trim((string)($cfg['allowedips'] ?? '127.0.0.1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16'));
+        $allowedIps = trim((string)($cfg['allowedips'] ?? '127.0.0.1, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16'));
         if (!$this->isIpAllowed($clientIp, $allowedIps)) {
             if ($failDelayMs > 0) {
                 usleep($failDelayMs * 1000);
@@ -131,8 +135,21 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             );
         }
 
-        $expectedToken = $this->resolveExpectedToken($cfg);
         $providedToken = trim((string)($params['token'] ?? ''));
+        // WHY: Fail closed on empty/short tokens BEFORE calling Infisical so
+        // unauthenticated LAN callers cannot stall shared PHP-FPM workers.
+        if (strlen($providedToken) < 24) {
+            if ($failDelayMs > 0) {
+                usleep($failDelayMs * 1000);
+            }
+            $this->logEvent("ALERT", "auth", $clientIp, "Invalid Read-Only API token attempt (missing or too short).");
+            throw new \OMV\HttpErrorException(
+                401,
+                "Invalid Read-Only API token. Verify OMV_RO_API_TOKEN matches the token configured in Services -> Read-Only API (or Infisical)."
+            );
+        }
+
+        $expectedToken = $this->resolveExpectedToken($cfg);
         if (strlen($expectedToken) < 24 || !hash_equals($expectedToken, $providedToken)) {
             if ($failDelayMs > 0) {
                 usleep($failDelayMs * 1000);
@@ -172,6 +189,12 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
                 $this->assertScopeEnabled($cfg, "allow_shares", "shares_and_exports");
                 $data = $this->collectSharesAndExports($adminCtx);
                 break;
+            case "users":
+            case "groups":
+            case "users_and_groups":
+                $this->assertScopeEnabled($cfg, "allow_users", "users_and_groups");
+                $data = $this->collectUsersAndGroups($adminCtx);
+                break;
             case "ups":
             case "nut":
             case "power":
@@ -196,7 +219,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             case "extras":
             case "plugins_runtime":
                 $this->assertScopeEnabled($cfg, "allow_omv_extras", "omv_extras");
-                $data = $this->collectOmvExtras($adminCtx);
+                $data = $this->collectOmvExtras($adminCtx, $cfg);
                 break;
             case "rpc_inspect":
             case "rpc":
@@ -205,7 +228,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
                 $rpcService = trim((string)($params['rpc_service'] ?? ''));
                 $rpcMethod = trim((string)($params['rpc_method'] ?? ''));
                 $rpcParamsJson = trim((string)($params['rpc_params'] ?? ''));
-                $data = $this->collectRpcInspect($adminCtx, $rpcService, $rpcMethod, $rpcParamsJson);
+                $data = $this->collectRpcInspect($adminCtx, $cfg, $rpcService, $rpcMethod, $rpcParamsJson);
                 break;
             case "config":
             case "config_xml":
@@ -242,6 +265,9 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
                 if (!empty($cfg['allow_shares'])) {
                     $data["shares_and_exports"] = $this->collectSharesAndExports($adminCtx);
                 }
+                if (!array_key_exists('allow_users', $cfg) || !empty($cfg['allow_users'])) {
+                    $data["users_and_groups"] = $this->collectUsersAndGroups($adminCtx);
+                }
                 if (!empty($cfg['allow_ups'])) {
                     $data["ups_and_power"] = $this->collectUpsAndPower($adminCtx);
                 }
@@ -252,7 +278,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
                     $data["apt_and_plugins"] = $this->collectAptAndPlugins($adminCtx);
                 }
                 if (!array_key_exists('allow_omv_extras', $cfg) || !empty($cfg['allow_omv_extras'])) {
-                    $data["omv_extras"] = $this->collectOmvExtras($adminCtx);
+                    $data["omv_extras"] = $this->collectOmvExtras($adminCtx, $cfg);
                 }
                 if (!array_key_exists('allow_diagnostics', $cfg) || !empty($cfg['allow_diagnostics'])) {
                     $data["diagnostics"] = $this->collectDiagnostics($adminCtx, $cfg, $clientIp, 50);
@@ -263,7 +289,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
                 throw new \OMV\HttpErrorException(
                     400,
                     sprintf(
-                        "Unsupported read-only section '%s'. Valid sections: overview, disks, storage, shares, ups, network, apt, omv_extras, rpc_inspect, config_xml, logs, diagnostics, all.",
+                        "Unsupported read-only section '%s'. Valid sections: overview, disks, storage, shares, users, ups, network, apt, omv_extras, rpc_inspect, config_xml, logs, diagnostics, all.",
                         $section
                     )
                 );
@@ -313,6 +339,16 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         return $this->redactSecrets($data, $patterns);
     }
 
+    private function isScopeFlagEnabled(array $cfg, string $flagKey): bool
+    {
+        // WHY: Sensitive high-breadth scopes fail closed if absent from config.
+        $failClosedKeys = ["allow_configxml", "allow_rpc_inspect"];
+        if (!array_key_exists($flagKey, $cfg)) {
+            return !in_array($flagKey, $failClosedKeys, true);
+        }
+        return !empty($cfg[$flagKey]);
+    }
+
     private function getScopeSummary(array $cfg): array
     {
         $map = [
@@ -320,6 +356,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             "disks" => "allow_disks",
             "storage" => "allow_storage",
             "shares" => "allow_shares",
+            "users" => "allow_users",
             "ups" => "allow_ups",
             "network" => "allow_network",
             "apt" => "allow_apt",
@@ -332,7 +369,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         $enabled = [];
         $disabled = [];
         foreach ($map as $scope => $key) {
-            if (!array_key_exists($key, $cfg) || !empty($cfg[$key])) {
+            if ($this->isScopeFlagEnabled($cfg, $key)) {
                 $enabled[] = $scope;
             } else {
                 $disabled[] = $scope;
@@ -343,7 +380,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
 
     private function assertScopeEnabled(array $cfg, string $flagKey, string $scopeName): void
     {
-        if (array_key_exists($flagKey, $cfg) && empty($cfg[$flagKey])) {
+        if (!$this->isScopeFlagEnabled($cfg, $flagKey)) {
             $summary = $this->getScopeSummary($cfg);
             $this->logEvent(
                 "WARNING",
@@ -432,6 +469,12 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
 
         $details = [];
         if ($deviceFile !== "") {
+            if (strpos($deviceFile, '..') !== false || !preg_match('#^/dev/[A-Za-z0-9._/\-]+$#', $deviceFile)) {
+                throw new \OMV\HttpErrorException(
+                    400,
+                    "Invalid 'devicefile' parameter. Expected a block device path under /dev/."
+                );
+            }
             $details[$deviceFile] = [
                 "info" => $this->safeRpc("Smart", "getInformation", ["devicefile" => $deviceFile], $ctx),
                 "attributes" => $this->safeRpc("Smart", "getAttributes", ["devicefile" => $deviceFile], $ctx),
@@ -475,9 +518,16 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
     {
         $mdstat = is_readable("/proc/mdstat") ? @file_get_contents("/proc/mdstat") : null;
         $zpoolStatus = null;
-        if (is_executable("/sbin/zpool") || is_executable("/usr/sbin/zpool")) {
+        $zpoolBin = null;
+        foreach (["/sbin/zpool", "/usr/sbin/zpool"] as $candidate) {
+            if (is_executable($candidate)) {
+                $zpoolBin = $candidate;
+                break;
+            }
+        }
+        if ($zpoolBin !== null) {
             $out = [];
-            @exec("zpool status 2>&1", $out, $rc);
+            @exec(escapeshellcmd($zpoolBin) . " status 2>&1", $out, $rc);
             if ($rc === 0) {
                 $zpoolStatus = implode("\n", $out);
             }
@@ -519,6 +569,95 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         ];
     }
 
+    /**
+     * Collect local user accounts and groups for UID/GID ownership auditing.
+     * Uses explicit allow-list projection so password hashes, shadow aging fields,
+     * email addresses, and raw SSH public key blobs never leave the server.
+     */
+    private function collectUsersAndGroups(array $ctx): array
+    {
+        $rawUsers = $this->safeRpc("UserMgmt", "getUserList", ["start" => 0, "limit" => -1], $ctx);
+        $rawGroups = $this->safeRpc("UserMgmt", "getGroupList", ["start" => 0, "limit" => -1], $ctx);
+
+        $users = $this->projectPaginatedRecords($rawUsers, [$this, "sanitizeUserRecord"]);
+        $groups = $this->projectPaginatedRecords($rawGroups, [$this, "sanitizeGroupRecord"]);
+
+        $userCount = (is_array($users) && isset($users['data']) && is_array($users['data']))
+            ? count($users['data'])
+            : null;
+        $groupCount = (is_array($groups) && isset($groups['data']) && is_array($groups['data']))
+            ? count($groups['data'])
+            : null;
+
+        return [
+            "summary" => [
+                "user_count" => $userCount,
+                "group_count" => $groupCount,
+            ],
+            "users" => $users,
+            "groups" => $groups,
+        ];
+    }
+
+    private function projectPaginatedRecords($raw, callable $sanitizer)
+    {
+        if (!is_array($raw) || isset($raw['_error'])) {
+            return $raw;
+        }
+        if (isset($raw['data']) && is_array($raw['data'])) {
+            $projected = [];
+            foreach ($raw['data'] as $item) {
+                if (is_array($item)) {
+                    $projected[] = $sanitizer($item);
+                }
+            }
+            return [
+                "total" => (int)($raw['total'] ?? count($projected)),
+                "data" => $projected,
+            ];
+        }
+        $projected = [];
+        foreach ($raw as $item) {
+            if (is_array($item)) {
+                $projected[] = $sanitizer($item);
+            }
+        }
+        return [
+            "total" => count($projected),
+            "data" => $projected,
+        ];
+    }
+
+    private function sanitizeUserRecord(array $user): array
+    {
+        $sshKeys = $user['sshpubkeys'] ?? [];
+        $groups = $user['groups'] ?? [];
+        return [
+            "name" => (string)($user['name'] ?? ''),
+            "uid" => isset($user['uid']) ? (int)$user['uid'] : null,
+            "gid" => isset($user['gid']) ? (int)$user['gid'] : null,
+            "comment" => (string)($user['comment'] ?? ''),
+            "dir" => (string)($user['dir'] ?? ''),
+            "shell" => (string)($user['shell'] ?? ''),
+            "groups" => is_array($groups) ? array_values($groups) : [],
+            "system" => !empty($user['system']),
+            "disallowusermod" => !empty($user['disallowusermod']),
+            "sshpubkeys_count" => is_array($sshKeys) ? count($sshKeys) : 0,
+        ];
+    }
+
+    private function sanitizeGroupRecord(array $group): array
+    {
+        $members = $group['members'] ?? [];
+        return [
+            "name" => (string)($group['name'] ?? ''),
+            "gid" => isset($group['gid']) ? (int)$group['gid'] : null,
+            "members" => is_array($members) ? array_values($members) : [],
+            "system" => !empty($group['system']),
+            "comment" => (string)($group['comment'] ?? ''),
+        ];
+    }
+
     private function collectUpsAndPower(array $ctx): array
     {
         $nutFiles = [];
@@ -531,9 +670,9 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
                     if ($trimmed === "" || strpos($trimmed, "#") === 0) {
                         continue;
                     }
-                    $line = preg_replace('/^(MONITOR\s+\S+\s+\S+\s+\S+\s+)\S+(\s+.+)$/i', '$1***REDACTED***$2', $line);
-                    $line = preg_replace('/^(\s*password\s*=\s*).*$/i', '$1***REDACTED***', $line);
-                    $filtered[] = $line;
+                    $line = preg_replace('/^(MONITOR\s+\S+\s+\S+\s+\S+\s+)\S+(\s+.+)$/i', '$1***REDACTED***$2', $line) ?? $line;
+                    $line = preg_replace('/^(\s*(?:password|authPassword|privPassword|community|secret|passphrase)\s*=\s*).*$/i', '$1***REDACTED***', $line) ?? $line;
+                    $filtered[] = $this->sanitizeLogString($line);
                 }
                 $nutFiles[$path] = $filtered;
             }
@@ -543,7 +682,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         if (is_readable("/etc/default/openmediavault")) {
             foreach (@file("/etc/default/openmediavault", FILE_IGNORE_NEW_LINES) ?: [] as $line) {
                 if (strpos(trim($line), "OMV_NUT_") === 0) {
-                    $omvDefaultNut[] = $line;
+                    $omvDefaultNut[] = $this->sanitizeLogString($line);
                 }
             }
         }
@@ -605,17 +744,29 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
 
     /**
      * Automatically detect and audit installed OMV-Extras and community/official
-     * plugins (Compose/Docker, MergerFS, SnapRAID, ZFS, KVM, WireGuard, BorgBackup,
-     * RemoteMount, LUKS, MD RAID, iSCSI/TGT, CpuTemp, Autoshutdown, Flashmemory,
-     * Rsnapshot, UsbBackup, Symlinks, ResetPerms, Scripts, ClamAV, Bcache, FTP/SFTP, etc.).
+     * plugins across OMV 7 and OMV 8 (Compose/Docker, MergerFS, SnapRAID, ZFS,
+     * KVM, WireGuard, BorgBackup, RemoteMount, LUKS, MD RAID, iSCSI/TGT, CpuTemp,
+     * Autoshutdown, WriteCache, EnvVars, CollectdDisk/DiskStats, Flashmemory,
+     * MinIO, Rsnapshot, UsbBackup, Symlinks, ResetPerms, Scripts, ClamAV, Bcache,
+     * FTP/SFTP, etc.).
      */
-    private function collectOmvExtras(array $ctx): array
+    private function collectOmvExtras(array $ctx, array $cfg): array
     {
         $catalog = [
             "OmvExtras" => [
                 ["method" => "get", "params" => null],
                 ["method" => "getSettings", "params" => null],
                 ["method" => "getKernel", "params" => null],
+            ],
+            "WriteCache" => [
+                ["method" => "getSettings", "params" => null],
+                ["method" => "getCompressionAlgorithms", "params" => null],
+            ],
+            "EnvVars" => [
+                ["method" => "getList", "params" => ["start" => 0, "limit" => -1]],
+            ],
+            "CollectdDisk" => [
+                ["method" => "enumerate", "params" => null],
             ],
             "Compose" => [
                 ["method" => "get", "params" => null],
@@ -761,9 +912,13 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             $activePluginRuntime[$serviceName] = $svcResults;
         }
 
-        $cfgTree = $this->collectRedactedConfigXml();
-        $servicesConfigXml = $cfgTree["services"] ?? [];
-        $omvExtrasConfigXml = $cfgTree["system"]["omvextras"] ?? null;
+        $servicesConfigXml = null;
+        $omvExtrasConfigXml = null;
+        if ($this->isScopeFlagEnabled($cfg, "allow_configxml")) {
+            $cfgTree = $this->collectRedactedConfigXml();
+            $servicesConfigXml = $cfgTree["services"] ?? [];
+            $omvExtrasConfigXml = $cfgTree["system"]["omvextras"] ?? null;
+        }
 
         return [
             "detected_plugin_rpc_services" => array_keys($activePluginRuntime),
@@ -782,7 +937,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
      * Discover all registered RPC services in omv-engined or invoke a strictly
      * validated read-only RPC method on any core or third-party OMV plugin.
      */
-    private function collectRpcInspect(array $ctx, string $rpcService, string $rpcMethod, string $rpcParamsJson): array
+    private function collectRpcInspect(array $ctx, array $cfg, string $rpcService, string $rpcMethod, string $rpcParamsJson): array
     {
         $discovered = $this->discoverRpcServices();
 
@@ -826,6 +981,34 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         }
 
         $canonicalService = $svc->getName();
+        // Enforce owning scope flags for core OMV services so rpc_inspect cannot bypass
+        // disabled UI scope checkboxes.
+        $serviceScopeMap = [
+            "usermgmt" => ["allow_users", "users_and_groups"],
+            "sharemgmt" => ["allow_shares", "shares_and_exports"],
+            "smb" => ["allow_shares", "shares_and_exports"],
+            "nfs" => ["allow_shares", "shares_and_exports"],
+            "ftp" => ["allow_shares", "shares_and_exports"],
+            "logfile" => ["allow_logs", "logs"],
+            "network" => ["allow_network", "network_and_services"],
+            "firewall" => ["allow_network", "network_and_services"],
+            "nut" => ["allow_ups", "ups_and_power"],
+            "powermgmt" => ["allow_ups", "ups_and_power"],
+            "cron" => ["allow_ups", "ups_and_power"],
+            "diskmgmt" => ["allow_disks", "disks_and_smart"],
+            "smart" => ["allow_disks", "disks_and_smart"],
+            "filesystemmgmt" => ["allow_storage", "storage_and_filesystems"],
+            "fstab" => ["allow_storage", "storage_and_filesystems"],
+            "mdmgmt" => ["allow_storage", "storage_and_filesystems"],
+            "raidmgmt" => ["allow_storage", "storage_and_filesystems"],
+            "apt" => ["allow_apt", "apt_and_plugins"],
+            "plugin" => ["allow_apt", "apt_and_plugins"],
+        ];
+        $svcKey = strtolower($canonicalService);
+        if (isset($serviceScopeMap[$svcKey])) {
+            $this->assertScopeEnabled($cfg, $serviceScopeMap[$svcKey][0], $serviceScopeMap[$svcKey][1]);
+        }
+
         if (!$this->isReadOnlyRpcMethod($canonicalService, $rpcMethod)) {
             $this->logEvent(
                 "WARNING",
@@ -837,7 +1020,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             throw new \OMV\HttpErrorException(
                 403,
                 sprintf(
-                    "RPC method '%s::%s' is blocked by the Read-Only API guard (only strictly read-only get*/enumerate*/list*/is*/has*/status* methods are permitted). Allowed read-only methods on '%s': [%s].",
+                    "RPC method '%s::%s' is blocked by the Read-Only API guard (only strictly read-only get*/enumerate*/list*/is*/has*/status* methods are permitted; use dedicated redacted sections for UserMgmt/CertificateMgmt). Allowed read-only methods on '%s': [%s].",
                     $canonicalService,
                     $rpcMethod,
                     $canonicalService,
@@ -926,28 +1109,56 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
 
     private function isReadOnlyRpcMethod(string $serviceName, string $methodName): bool
     {
-        $blockedServices = ["roapi", "roapiproxy", "session", "exec"];
-        if (in_array(strtolower($serviceName), $blockedServices, true)) {
+        $svcLower = strtolower($serviceName);
+        // WHY: Block recursive/session/exec services as well as UserMgmt and CertificateMgmt
+        // (which have dedicated allow-listed / metadata-only sections to prevent raw secret exposure).
+        $blockedServices = ["roapi", "roapiproxy", "session", "exec", "usermgmt", "certificatemgmt"];
+        if (in_array($svcLower, $blockedServices, true)) {
             return false;
         }
-        if (!preg_match('/^(get|enumerate|list|is|has|stat|status)([A-Za-z0-9_]*)?$/', $methodName)) {
+        // Require a word boundary after the read-only prefix so verbs like issue*, hash*, listen*, isolate* are rejected.
+        if (!preg_match('/^(get|enumerate|list|is|has|stat|status)(?:$|[A-Z_])[A-Za-z0-9_]*$/', $methodName)) {
+            return false;
+        }
+        // Block background-job (*Bg) RPCs which spawn async workers and write bgstatus files.
+        if (preg_match('/Bg$/', $methodName)) {
+            return false;
+        }
+        $methodLower = strtolower($methodName);
+        $blockedServiceMethods = [
+            "compose::getfile",
+            "compose::getglobalenv",
+            "logfile::getcontent",
+            "system::getdiagnosticreport",
+            "wireguard::getconfig",
+            "wireguard::getclient",
+            "wireguard::getclientconfig",
+            "wireguard::gettunnel",
+            "wireguard::gettunnelconfig",
+            "wireguard::getcustom",
+        ];
+        if (in_array($svcLower . "::" . $methodLower, $blockedServiceMethods, true)) {
             return false;
         }
         $forbiddenSubstrings = [
-            "exec", "command", "shell", "login", "logout", "auth",
-            "passwd", "password", "secret", "token", "privatekey",
-            "download", "upload", "write", "delete", "remove",
+            "exec", "execute", "command", "shell", "login", "logout", "auth",
+            "passwd", "password", "passwords", "secret", "secrets", "token", "tokens",
+            "private", "privatekey", "key", "keys", "cred", "creds", "credential", "credentials",
+            "shadow", "download", "upload", "write", "delete", "remove",
             "destroy", "wipe", "format", "kill", "set", "create",
-            "apply", "rollback",
+            "apply", "rollback", "reset", "flush", "sync", "run",
+            "start", "stop", "restart", "reload", "reboot", "shutdown", "power",
+            "mount", "umount", "install", "uninstall", "update", "upgrade",
+            "import", "export", "backup", "restore", "enable", "disable",
+            "modify", "put", "post", "patch", "save", "content", "globalenv",
         ];
         $camelWords = preg_split('/(?=[A-Z])|_/', $methodName) ?: [];
         foreach ($camelWords as $w) {
             $wl = strtolower($w);
-            // Allow "Settings" / "Set" only as part of the noun "Settings" (e.g. getSettings)
-            if ($wl === "set" && strtolower($methodName) !== "getsettings") {
-                return false;
+            if ($wl === "") {
+                continue;
             }
-            if ($wl !== "set" && in_array($wl, $forbiddenSubstrings, true)) {
+            if (in_array($wl, $forbiddenSubstrings, true)) {
                 return false;
             }
         }
@@ -964,7 +1175,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         if ($raw === false) {
             return ["_error" => "Failed to read config.xml"];
         }
-        $xml = @simplexml_load_string($raw, "SimpleXMLElement", LIBXML_NOCDATA);
+        $xml = @simplexml_load_string($raw, "SimpleXMLElement", LIBXML_NONET | LIBXML_NOCDATA);
         if ($xml === false) {
             return ["_error" => "Failed to parse config.xml"];
         }
@@ -990,6 +1201,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             "engined" => "OpenMediaVault backend engine journal (openmediavault-engined)",
             "nginx" => "NGINX web server journal & error log",
             "nfs" => "NFS server systemd journal (nfs-server)",
+            "writecache" => "OMV 8 WriteCache plugin log (/var/log/omv-writecache.log or omv-writecache systemd journal)",
         ];
 
         $journalUnitMap = [
@@ -999,6 +1211,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             "nfs" => ["nfs-server.service", "nfs-mountd.service"],
             "smartd" => ["smartmontools.service", "smartd.service"],
             "smb" => ["smbd.service", "nmbd.service"],
+            "writecache" => ["omv-writecache.service", "omv-writecache-flush.service"],
         ];
 
         if ($logFile === "" || $logFile === "roapi") {
@@ -1006,6 +1219,35 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
                 "requested_source" => "roapi",
                 "available_sources" => $availableSources,
                 "entries" => $this->readRoApiLogEntries($limit),
+            ];
+        }
+
+        if ($logFile === "writecache" || $logFile === "omv-writecache") {
+            if (is_readable("/var/log/omv-writecache.log")) {
+                $res = $this->safeRpc("LogFile", "getList", [
+                    "id" => "omv-writecache",
+                    "start" => 0,
+                    "limit" => $limit,
+                    "sortfield" => "date",
+                    "sortdir" => "DESC",
+                ], $ctx);
+                if (is_array($res) && !isset($res['_error'])) {
+                    if (isset($res['data']) && is_array($res['data'])) {
+                        $res['data'] = array_map([$this, "sanitizeLogEntry"], $res['data']);
+                    }
+                    return [
+                        "requested_source" => "writecache",
+                        "available_sources" => $availableSources,
+                        "logfile_result" => $res,
+                    ];
+                }
+            }
+            $entries = $this->readJournalUnits($journalUnitMap["writecache"], $limit);
+            return [
+                "requested_source" => "writecache",
+                "available_sources" => $availableSources,
+                "units" => $journalUnitMap["writecache"],
+                "entries" => $entries,
             ];
         }
 
@@ -1223,15 +1465,51 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
 
     private function sanitizeLogString(string $line): string
     {
-        $line = preg_replace('/((?:password|passwd|secret|token|apitoken|clientSecret)\s*[=:]\s*)[^\s"\',;]+/i', '$1***REDACTED***', $line);
-        $line = preg_replace('/(Bearer\s+)[A-Za-z0-9._\-]+/i', '$1***REDACTED***', $line);
+        // Redact PEM private key blocks first (including multiline blocks in config/env strings).
+        $line = preg_replace(
+            '/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/',
+            '***REDACTED_PRIVATE_KEY***',
+            $line
+        ) ?? $line;
+        // Redact quoted or unquoted key=value / key: value secret assignments.
+        $line = preg_replace(
+            '/((?:[A-Z0-9_]*?(?:password|passwd|passphrase|secret|token|apitoken|clientSecret|privatekey|presharedkey|authPassword|privPassword|community|api_key|db_pass|redis_pass))[ \t]*[=:][ \t]*)(?:"[^"]*"|\'[^\']*\'|[^\s"\',;]+)/i',
+            '$1***REDACTED***',
+            $line
+        ) ?? $line;
+        // Redact HTTP Bearer (full RFC 6750 charset), Basic auth, and X-OMV-RO-Token headers.
+        $line = preg_replace('/(Bearer\s+)[A-Za-z0-9\-._~+\/]+=*/i', '$1***REDACTED***', $line) ?? $line;
+        $line = preg_replace('/(Basic\s+)[A-Za-z0-9+\/=]+/i', '$1***REDACTED***', $line) ?? $line;
+        $line = preg_replace('/(X-OMV-RO-Token\s*:\s*)\S+/i', '$1***REDACTED***', $line) ?? $line;
         return $line;
+    }
+
+    private function writePrivateFileAtomic(string $targetPath, string $content): void
+    {
+        $dir = dirname($targetPath);
+        $tmpPath = $targetPath . ".tmp." . getmypid() . "." . bin2hex(random_bytes(4));
+        $prevUmask = umask(0077);
+        try {
+            if (@file_put_contents($tmpPath, $content, LOCK_EX) !== false) {
+                @chmod($tmpPath, 0600);
+                if (!@rename($tmpPath, $targetPath)) {
+                    @unlink($tmpPath);
+                }
+            } elseif (is_dir($dir) && file_exists($tmpPath)) {
+                @unlink($tmpPath);
+            }
+        } finally {
+            umask($prevUmask);
+        }
     }
 
     private function logEvent(string $level, string $component, string $clientIp, string $message, bool $forceSyslog = false): void
     {
         $cleanMsg = str_replace(["\r", "\n"], " ", $this->sanitizeLogString($message));
-        $ip = $clientIp !== "" ? $clientIp : "127.0.0.1";
+        $ip = preg_replace('/[\r\n\t\s]+/', '', $clientIp) ?? '';
+        if ($ip === "") {
+            $ip = "unknown";
+        }
         $line = sprintf("%s %s [%s] %s %s\n", date("c"), strtoupper($level), $component, $ip, $cleanMsg);
 
         if (file_exists(self::LOG_FILE) && @filesize(self::LOG_FILE) > self::MAX_LOG_BYTES) {
@@ -1264,29 +1542,76 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             "http_code" => $httpCode,
             "message" => $this->sanitizeLogString($message),
         ];
-        @file_put_contents(self::STATUS_FILE, json_encode($payload), LOCK_EX);
-        @chmod(self::STATUS_FILE, 0600);
+        $encoded = json_encode($payload);
+        if (is_string($encoded)) {
+            $this->writePrivateFileAtomic(self::STATUS_FILE, $encoded);
+        }
+    }
+
+    private function matchesRedactPattern(string $keyName, array $patterns): bool
+    {
+        $kl = strtolower($keyName);
+        $tokens = preg_split('/[^a-z0-9]+/', $kl, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        // Always treat standard secret-bearing identifier tokens as sensitive even when pluralized
+        // or embedded in env var names (e.g. DB_PASS, API_KEYS, TOKEN_VALUE, PRIVATE_KEY_PEM).
+        $wordSensitiveTokens = [
+            "pass", "passwd", "password", "passwords",
+            "secret", "secrets", "token", "tokens",
+            "key", "keys", "psk", "privatekey", "privatekeys",
+            "credential", "credentials", "bearer", "cookie", "cookies",
+            "auth", "shadow", "passphrase", "connectionstring", "dsn",
+        ];
+        foreach ($tokens as $tok) {
+            if (in_array($tok, $wordSensitiveTokens, true)) {
+                return true;
+            }
+        }
+        if ($kl === "database_url" || substr($kl, -12) === "database_url") {
+            return true;
+        }
+        foreach ($patterns as $pat) {
+            if ($pat === "key" || $pat === "psk" || $pat === "token") {
+                if (
+                    $kl === $pat ||
+                    substr($kl, -strlen($pat)) === $pat ||
+                    substr($kl, -(strlen($pat) + 1)) === ($pat . "s")
+                ) {
+                    return true;
+                }
+            } elseif (strpos($kl, $pat) !== false) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function redactSecrets($data, array $patterns)
     {
         if (is_array($data)) {
+            // WHY: OMV 8 EnvVars::getList, BorgBackup::getEnvVarList, and generic plugin
+            // records store secret names in sibling fields (name/key/envname) paired with
+            // value/envvalue rather than as associative keys.
+            $redactSiblingValue = (
+                array_key_exists('value', $data) && (
+                    (isset($data['name']) && is_string($data['name']) && $this->matchesRedactPattern($data['name'], $patterns)) ||
+                    (isset($data['key']) && is_string($data['key']) && $this->matchesRedactPattern($data['key'], $patterns))
+                )
+            );
+            $redactSiblingEnvValue = (
+                isset($data['envname']) &&
+                is_string($data['envname']) &&
+                array_key_exists('envvalue', $data) &&
+                $this->matchesRedactPattern($data['envname'], $patterns)
+            );
+
             $out = [];
             foreach ($data as $k => $v) {
-                $kl = strtolower((string)$k);
-                $shouldRedact = false;
-                foreach ($patterns as $pat) {
-                    if ($pat === "key" || $pat === "psk" || $pat === "token") {
-                        if ($kl === $pat || substr($kl, -strlen($pat)) === $pat) {
-                            $shouldRedact = true;
-                            break;
-                        }
-                    } elseif (strpos($kl, $pat) !== false) {
-                        $shouldRedact = true;
-                        break;
-                    }
-                }
-                if ($shouldRedact) {
+                $keyStr = (string)$k;
+                if (
+                    ($redactSiblingValue && $keyStr === 'value') ||
+                    ($redactSiblingEnvValue && $keyStr === 'envvalue') ||
+                    $this->matchesRedactPattern($keyStr, $patterns)
+                ) {
                     $out[$k] = ($v !== "" && $v !== null) ? "***REDACTED***" : $v;
                 } else {
                     $out[$k] = $this->redactSecrets($v, $patterns);
@@ -1294,45 +1619,93 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             }
             return $out;
         }
+        if (is_string($data) && $data !== "" && $data !== "***REDACTED***") {
+            return $this->sanitizeLogString($data);
+        }
         return $data;
     }
 
     private function normalizeIp(string $ip): string
     {
         $ip = trim($ip);
-        if (stripos($ip, "::ffff:") === 0) {
-            return substr($ip, 7);
+        if ($ip === "") {
+            return "";
+        }
+        $bin = @inet_pton($ip);
+        if ($bin !== false) {
+            // Unwrap any IPv4-mapped IPv6 form (::ffff:192.0.2.1, ::ffff:c000:0201, 0:0:0:0:0:ffff:...)
+            if (strlen($bin) === 16 && substr($bin, 0, 12) === "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff") {
+                $mapped = @inet_ntop(substr($bin, 12, 4));
+                if ($mapped !== false) {
+                    return $mapped;
+                }
+            }
+            $canonical = @inet_ntop($bin);
+            if ($canonical !== false) {
+                return $canonical;
+            }
         }
         return $ip;
     }
 
-    private function isIpAllowed(string $clientIp, string $allowedList): bool
+    private function matchCidr(string $clientIp, string $subnet, int $bits): bool
     {
-        if ($allowedList === "*" || $clientIp === "127.0.0.1" || $clientIp === "::1") {
-            return true;
-        }
-        if ($clientIp === "") {
+        $clientBin = @inet_pton($this->normalizeIp($clientIp));
+        $subnetBin = @inet_pton($this->normalizeIp($subnet));
+        if ($clientBin === false || $subnetBin === false || strlen($clientBin) !== strlen($subnetBin)) {
             return false;
         }
-        $clientLong = ip2long($clientIp);
+        $maxBits = strlen($clientBin) * 8;
+        if ($bits < 0 || $bits > $maxBits) {
+            return false;
+        }
+        $fullBytes = intdiv($bits, 8);
+        $remBits = $bits % 8;
+        if ($fullBytes > 0 && substr($clientBin, 0, $fullBytes) !== substr($subnetBin, 0, $fullBytes)) {
+            return false;
+        }
+        if ($remBits > 0) {
+            $mask = (0xFF << (8 - $remBits)) & 0xFF;
+            if ((ord($clientBin[$fullBytes]) & $mask) !== (ord($subnetBin[$fullBytes]) & $mask)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private function isIpAllowed(string $clientIp, string $allowedList): bool
+    {
+        $normalizedClient = $this->normalizeIp($clientIp);
+        if ($normalizedClient === "") {
+            return false;
+        }
+        if ($allowedList === "*") {
+            return true;
+        }
+        $clientBin = @inet_pton($normalizedClient);
         foreach (explode(",", $allowedList) as $entry) {
             $entry = trim($entry);
             if ($entry === "") {
                 continue;
             }
-            if ($entry === "*" || strcasecmp($entry, $clientIp) === 0) {
+            if ($entry === "*") {
                 return true;
             }
-            if ($clientLong !== false && strpos($entry, "/") !== false) {
-                [$subnet, $bits] = explode("/", $entry, 2);
-                $subnetLong = ip2long(trim($subnet));
-                $bits = (int)$bits;
-                if ($subnetLong !== false && $bits >= 0 && $bits <= 32) {
-                    $mask = $bits === 0 ? 0 : ((~0 << (32 - $bits)) & 0xFFFFFFFF);
-                    if ((($clientLong & 0xFFFFFFFF) & $mask) === (($subnetLong & 0xFFFFFFFF) & $mask)) {
-                        return true;
-                    }
+            if (strpos($entry, "/") !== false) {
+                [$subnet, $bitsStr] = explode("/", $entry, 2);
+                $bitsStr = trim($bitsStr);
+                if (ctype_digit($bitsStr) && $this->matchCidr($normalizedClient, trim($subnet), (int)$bitsStr)) {
+                    return true;
                 }
+                continue;
+            }
+            $entryNorm = $this->normalizeIp($entry);
+            $entryBin = @inet_pton($entryNorm);
+            if ($clientBin !== false && $entryBin !== false && $clientBin === $entryBin) {
+                return true;
+            }
+            if (strcasecmp($entryNorm, $normalizedClient) === 0) {
+                return true;
             }
         }
         return false;
@@ -1369,12 +1742,10 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
 
         $fetched = $this->fetchTokenFromInfisical($cfg);
         if ($fetched !== "") {
-            @file_put_contents(
-                self::CACHE_FILE,
-                json_encode(["ts" => time(), "token" => $fetched]),
-                LOCK_EX
-            );
-            @chmod(self::CACHE_FILE, 0600);
+            $encoded = json_encode(["ts" => time(), "token" => $fetched]);
+            if (is_string($encoded)) {
+                $this->writePrivateFileAtomic(self::CACHE_FILE, $encoded);
+            }
             return $fetched;
         }
 
@@ -1395,12 +1766,31 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         if (!is_array($headers)) {
             return null;
         }
+        $lastCode = null;
         foreach ($headers as $h) {
-            if (preg_match('#^HTTP/\S+\s+(\d{3})#i', $h, $m)) {
-                return (int)$m[1];
+            if (is_string($h) && preg_match('#^HTTP/\S+\s+(\d{3})#i', $h, $m)) {
+                $lastCode = (int)$m[1];
             }
         }
-        return null;
+        return $lastCode;
+    }
+
+    private function validateInfisicalBaseUrl(string $baseUrl): bool
+    {
+        $parts = parse_url($baseUrl);
+        if (!is_array($parts)) {
+            return false;
+        }
+        $scheme = strtolower((string)($parts['scheme'] ?? ''));
+        $host = trim((string)($parts['host'] ?? ''));
+        if (!in_array($scheme, ['https', 'http'], true) || $host === '') {
+            return false;
+        }
+        // Reject embedded credentials, query strings, or fragments that can alter outbound API URLs.
+        if (isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
+            return false;
+        }
+        return true;
     }
 
     private function fetchTokenFromInfisical(array $cfg): string
@@ -1421,6 +1811,13 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             return "";
         }
 
+        if (!$this->validateInfisicalBaseUrl($baseUrl)) {
+            $msg = "Infisical URL rejected: only http:// or https:// base URLs with a valid host are permitted.";
+            $this->recordInfisicalStatus("invalid_url", null, $msg);
+            $this->logEvent("WARNING", "infisical", $this->currentClientIp, $msg);
+            return "";
+        }
+
         $sslOpts = [
             "verify_peer" => $verifySsl,
             "verify_peer_name" => $verifySsl,
@@ -1437,12 +1834,14 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
                 ]),
                 "timeout" => 5,
                 "ignore_errors" => true,
+                "follow_location" => 0,
+                "max_redirects" => 0,
             ],
             "ssl" => $sslOpts,
         ]);
         $loginRaw = @file_get_contents($loginUrl, false, $loginCtx);
         $loginCode = $this->extractHttpCode($http_response_header ?? null);
-        if ($loginRaw === false || ($loginCode !== null && $loginCode >= 400)) {
+        if ($loginRaw === false || ($loginCode !== null && $loginCode >= 300)) {
             $msg = sprintf(
                 "Infisical Universal Auth login failed at %s (HTTP %s). Verify URL, TLS cert, Client ID, and Client Secret.",
                 $loginUrl,
@@ -1454,8 +1853,8 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         }
         $loginJson = @json_decode($loginRaw, true);
         $accessToken = $loginJson['accessToken'] ?? '';
-        if ($accessToken === "") {
-            $msg = sprintf("Infisical login response from %s did not contain accessToken.", $loginUrl);
+        if (!is_string($accessToken) || $accessToken === "" || preg_match('/[\r\n]/', $accessToken)) {
+            $msg = sprintf("Infisical login response from %s did not contain a valid accessToken.", $loginUrl);
             $this->recordInfisicalStatus("auth_failed", $loginCode, $msg);
             $this->logEvent("WARNING", "infisical", $this->currentClientIp, $msg);
             return "";
@@ -1473,12 +1872,14 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
                 "header" => "Authorization: Bearer " . $accessToken . "\r\nAccept: application/json\r\n",
                 "timeout" => 5,
                 "ignore_errors" => true,
+                "follow_location" => 0,
+                "max_redirects" => 0,
             ],
             "ssl" => $sslOpts,
         ]);
         $secRaw = @file_get_contents($secretUrl, false, $secCtx);
         $secCode = $this->extractHttpCode($http_response_header ?? null);
-        if ($secRaw === false || ($secCode !== null && $secCode >= 400)) {
+        if ($secRaw === false || ($secCode !== null && $secCode >= 300)) {
             $msg = sprintf(
                 "Infisical secret fetch failed for key='%s' path='%s' env='%s' project='%s' (HTTP %s).",
                 $secretKey,

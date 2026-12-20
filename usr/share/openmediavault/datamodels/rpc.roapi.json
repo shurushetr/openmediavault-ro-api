@@ -52,6 +52,10 @@
 					"type": "boolean",
 					"required": true
 				},
+				"allow_users": {
+					"type": "boolean",
+					"required": false
+				},
 				"allow_ups": {
 					"type": "boolean",
 					"required": true

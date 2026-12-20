@@ -14,7 +14,7 @@ if ! omv_config_exists "/config/services/roapi"; then
 	omv_config_add_key "/config/services/roapi" "enable" "1"
 	omv_config_add_key "/config/services/roapi" "apitoken" "${default_token}"
 	omv_config_add_key "/config/services/roapi" "regeneratetoken" "0"
-	omv_config_add_key "/config/services/roapi" "allowedips" "127.0.0.1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16"
+	omv_config_add_key "/config/services/roapi" "allowedips" "127.0.0.1, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16"
 	omv_config_add_key "/config/services/roapi" "faildelayms" "200"
 	omv_config_add_key "/config/services/roapi" "auditlog" "errors_only"
 	omv_config_add_key "/config/services/roapi" "comment" ""
@@ -22,6 +22,7 @@ if ! omv_config_exists "/config/services/roapi"; then
 	omv_config_add_key "/config/services/roapi" "allow_disks" "1"
 	omv_config_add_key "/config/services/roapi" "allow_storage" "1"
 	omv_config_add_key "/config/services/roapi" "allow_shares" "1"
+	omv_config_add_key "/config/services/roapi" "allow_users" "1"
 	omv_config_add_key "/config/services/roapi" "allow_ups" "1"
 	omv_config_add_key "/config/services/roapi" "allow_network" "1"
 	omv_config_add_key "/config/services/roapi" "allow_apt" "1"
@@ -43,7 +44,7 @@ if ! omv_config_exists "/config/services/roapi"; then
 	omv_config_add_key "/config/services/roapi" "infisicalverifyssl" "1"
 	omv_config_add_key "/config/services/roapi" "infisicalfallback" "1"
 else
-	for key in allow_omv_extras allow_rpc_inspect allow_logs allow_diagnostics; do
+	for key in allow_users allow_omv_extras allow_rpc_inspect allow_logs allow_diagnostics; do
 		if ! omv_config_exists "/config/services/roapi/${key}"; then
 			omv_config_add_key "/config/services/roapi" "${key}" "1"
 		fi

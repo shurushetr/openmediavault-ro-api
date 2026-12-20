@@ -38,8 +38,8 @@ data:
       - type: textInput
         name: allowedips
         label: _("Allowed client IPs / subnets")
-        hint: _("Comma-separated list of IPv4/IPv6 addresses or CIDR blocks permitted to query the Read-Only API (e.g. 127.0.0.1, 10.0.0.0/24, 192.168.1.0/24). Set to * to allow any client with a valid token.")
-        value: "127.0.0.1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16"
+        hint: _("Comma-separated list of IPv4/IPv6 addresses or CIDR blocks permitted to query the Read-Only API (e.g. 127.0.0.1, ::1, 10.0.0.0/24, 192.168.1.0/24). Set to * to allow any client with a valid token.")
+        value: "127.0.0.1, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16"
         validators:
           required: true
       - type: numberInput
@@ -93,6 +93,11 @@ data:
         hint: _("Allow reading shared folder definitions, filesystem snapshots, SMB/CIFS share configurations, and NFS exports (section=shares_and_exports).")
         value: true
       - type: checkbox
+        name: allow_users
+        label: _("Users & groups (redacted)")
+        hint: _("Allow reading local users, UID/GID mappings, and groups with passwords, shadow hashes, emails, and raw SSH keys stripped server-side (section=users).")
+        value: true
+      - type: checkbox
         name: allow_ups
         label: _("UPS / NUT telemetry & power schedules")
         hint: _("Allow reading NUT settings, live upsc telemetry, redacted /etc/nut/*.conf files, power management settings, and cron jobs (section=ups_and_power).")
@@ -110,7 +115,7 @@ data:
       - type: checkbox
         name: allow_omv_extras
         label: _("OMV-Extras & third-party plugin runtime state")
-        hint: _("Allow reading live runtime status and settings of installed OMV-Extras and community plugins such as Compose/Docker, MergerFS, SnapRAID, ZFS, KVM, WireGuard, BorgBackup, RemoteMount, LUKS, iSCSI, and CPU Temp (section=omv_extras).")
+        hint: _("Allow reading live status and settings of installed OMV 7/8 plugins including Compose, MergerFS, SnapRAID, ZFS, KVM, WireGuard, WriteCache, and EnvVars (section=omv_extras).")
         value: true
       - type: checkbox
         name: allow_rpc_inspect
@@ -125,7 +130,7 @@ data:
       - type: checkbox
         name: allow_logs
         label: _("System & service logs (redacted)")
-        hint: _("Allow reading redacted system, daemon, S.M.A.R.T., NUT/UPS, SMB, and Read-Only API logs for troubleshooting (section=logs).")
+        hint: _("Allow reading redacted system, daemon, S.M.A.R.T., NUT/UPS, SMB, WriteCache, and Read-Only API logs for troubleshooting (section=logs).")
         value: true
       - type: checkbox
         name: allow_diagnostics
