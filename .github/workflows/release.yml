@@ -2,27 +2,57 @@ name: Build & Release Debian Package
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-deb:
-    name: Lint & Build openmediavault-ro-api .deb
+  php-matrix:
+    name: PHP ${{ matrix.php }} Lint & Security Tests
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.2", "8.4"]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Lint PHP RPC & Endpoint Files
+        run: |
+          php -l usr/share/openmediavault/engined/rpc/roapi.inc
+          php -l usr/share/openmediavault/engined/module/roapi.inc
+          php -l usr/share/openmediavault/engined/inc/90roapi-logfile.inc
+          php -l var/www/openmediavault/ro-api.php
+          php -l tests/test_roapi_security.php
+
+      - name: Run PHP Negative AuthZ & Redaction Suite
+        run: php -d error_reporting=E_ALL -d display_errors=1 tests/test_roapi_security.php
+
+  build-deb:
+    name: Lint, Test & Build openmediavault-ro-api .deb
+    needs: [php-matrix]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install Lint & Packaging Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y dpkg-dev php-cli python3-yaml jq dash
+          sudo apt-get install -y dpkg-dev python3-yaml jq dash shellcheck gnupg
 
       - name: Validate JSON Datamodels
         run: |
@@ -43,39 +73,47 @@ jobs:
 
       - name: Lint Shell & Maintainer Scripts
         run: |
-          bash -n debian/openmediavault-ro-api.postinst
-          bash -n debian/openmediavault-ro-api.postrm
+          dash -n debian/openmediavault-ro-api.postinst
+          dash -n debian/openmediavault-ro-api.postrm
           dash -n usr/share/openmediavault/confdb/create.d/conf.service.roapi.sh
           bash -n build-deb.sh
           bash -n scripts/build-apt-repo.sh
+          shellcheck -S warning -s dash debian/openmediavault-ro-api.postinst debian/openmediavault-ro-api.postrm usr/share/openmediavault/confdb/create.d/conf.service.roapi.sh
+          shellcheck -S warning build-deb.sh scripts/build-apt-repo.sh
 
-      - name: Lint PHP RPC & Endpoint Files
-        run: |
-          php -l usr/share/openmediavault/engined/rpc/roapi.inc
-          php -l usr/share/openmediavault/engined/module/roapi.inc
-          php -l usr/share/openmediavault/engined/inc/90roapi-logfile.inc
-          php -l var/www/openmediavault/ro-api.php
-
-      - name: Lint MCP Server Python Script
+      - name: Lint & Test MCP Server Python Script
         run: |
           PYTHONPYCACHEPREFIX=/tmp python3 -m py_compile mcp/omv-ro-mcp.py
+          python3 -m unittest discover -s tests -v
 
-      - name: Build Debian Package (.deb) & Extract Release Notes
+      - name: Build Debian Package (.deb) & Verify APT Repo Suites
         run: |
-          chmod +x build-deb.sh
+          chmod +x build-deb.sh scripts/build-apt-repo.sh
           ./build-deb.sh dist
+          if dpkg-deb --contents dist/*.deb | grep -q "openmediavault-webgui.d/openmediavault-ro-api.conf"; then
+            echo "ERROR: Legacy NGINX override found inside built .deb!"
+            exit 1
+          fi
+          ./scripts/build-apt-repo.sh dist/openmediavault-ro-api_*.deb dist/apt-repo-verify
+          bash -n dist/apt-repo-verify/install
+          shellcheck -S warning dist/apt-repo-verify/install
+          for suite in sandworm bookworm synchrony trixie stable; do
+            test -f "dist/apt-repo-verify/dists/${suite}/InRelease"
+            test -f "dist/apt-repo-verify/dists/${suite}/Release.gpg"
+          done
+          rm -rf dist/apt-repo-verify
           cp -f repo/openmediavault-ro-api.asc dist/
           cp -f repo/openmediavault-ro-api-keyring.gpg dist/
           cp -f mcp/omv-ro-mcp.py dist/
           awk 'NR==1 {print "### " $0 "\n"; next} /^ -- / {exit} /^openmediavault-ro-api/ {exit} NF {sub(/^  /, ""); print}' debian/changelog > dist/RELEASE_NOTES.md
           cat dist/RELEASE_NOTES.md
           cd dist
-          sha256sum *.deb openmediavault-ro-api.asc openmediavault-ro-api-keyring.gpg omv-ro-mcp.py > SHA256SUMS
+          sha256sum -- *.deb openmediavault-ro-api.asc openmediavault-ro-api-keyring.gpg omv-ro-mcp.py > SHA256SUMS
           cat SHA256SUMS
 
       - name: Upload .deb Artifact
         if: github.server_url == 'https://github.com'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: openmediavault-ro-api-deb
           path: |
@@ -86,9 +124,22 @@ jobs:
             dist/RELEASE_NOTES.md
             dist/SHA256SUMS
 
-      - name: Publish GitHub Release on Tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  publish-release:
+    name: Publish GitHub Release on Tag
+    needs: [build-deb]
+    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built release artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: openmediavault-ro-api-deb
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           name: "openmediavault-ro-api ${{ github.ref_name }}"
           body_path: dist/RELEASE_NOTES.md
