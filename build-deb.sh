@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Build openmediavault-ro-api_1.0.0-1_all.deb from canonical OMV repo layout
+# Build openmediavault-ro-api_<version>_all.deb from canonical OMV repo layout
 # Usage:
 #   ./build-deb.sh [/output/dir]
 #   DEFAULT_OMV_RO_TOKEN="<64-hex>" ./build-deb.sh [/output/dir]
@@ -10,7 +10,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_DIR="${1:-${SCRIPT_DIR}/dist}"
 PKG_NAME="openmediavault-ro-api"
-PKG_VER="1.0.2-1"
+PKG_VER="$(sed -n '1s/^[^ (]* (\([^)]*\)).*/\1/p' "${SCRIPT_DIR}/debian/changelog")"
+if [ -z "${PKG_VER}" ]; then
+    echo "ERROR: Unable to parse package version from debian/changelog" >&2
+    exit 1
+fi
 DEB_FILE="${OUT_DIR}/${PKG_NAME}_${PKG_VER}_all.deb"
 
 STAGE_DIR="$(mktemp -d "/tmp/${PKG_NAME}-build.XXXXXX")"
@@ -42,7 +46,7 @@ sed '/^#DEBHELPER#/d' "${SCRIPT_DIR}/debian/openmediavault-ro-api.postrm" > "${R
 cp -a "${SCRIPT_DIR}/debian/openmediavault-ro-api.triggers" "${ROOT_DIR}/DEBIAN/triggers"
 
 # Copy canonical filesystem trees installed by debian/install
-for dir in etc srv usr var; do
+for dir in srv usr var; do
     if [ -d "${SCRIPT_DIR}/${dir}" ]; then
         cp -a "${SCRIPT_DIR}/${dir}" "${ROOT_DIR}/"
     fi
@@ -50,6 +54,10 @@ done
 
 # Optional build-time initial token injection (keeps git source 100% secret-free)
 if [ -n "${DEFAULT_OMV_RO_TOKEN:-}" ]; then
+    if [[ ! "${DEFAULT_OMV_RO_TOKEN}" =~ ^[0-9a-fA-F]{24,128}$ ]]; then
+        echo "ERROR: DEFAULT_OMV_RO_TOKEN must be 24-128 hexadecimal characters." >&2
+        exit 1
+    fi
     sed -i "s|__INITIAL_RO_TOKEN__|${DEFAULT_OMV_RO_TOKEN}|g" \
         "${ROOT_DIR}/usr/share/openmediavault/confdb/create.d/conf.service.roapi.sh"
 fi
@@ -62,7 +70,7 @@ cp -a "${SCRIPT_DIR}/debian/copyright" "${DOC_DIR}/copyright"
 
 # Normalize permissions
 find "${ROOT_DIR}" -type d -exec chmod 0755 {} +
-find "${ROOT_DIR}/etc" "${ROOT_DIR}/srv" "${ROOT_DIR}/usr" "${ROOT_DIR}/var" -type f -exec chmod 0644 {} +
+find "${ROOT_DIR}/srv" "${ROOT_DIR}/usr" "${ROOT_DIR}/var" -type f -exec chmod 0644 {} +
 chmod 0644 "${ROOT_DIR}/DEBIAN/control" "${ROOT_DIR}/DEBIAN/triggers"
 chmod 0755 "${ROOT_DIR}/DEBIAN/postinst" "${ROOT_DIR}/DEBIAN/postrm"
 chmod 0755 "${ROOT_DIR}/usr/share/openmediavault/confdb/create.d/conf.service.roapi.sh"

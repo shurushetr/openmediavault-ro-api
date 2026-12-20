@@ -1,3 +1,41 @@
+openmediavault-ro-api (1.1.0-1) stable; urgency=medium
+
+  * Fix HTTP 502 Bad Gateway on OpenMediaVault 7 -> 8 (PHP 8.2 -> PHP 8.4)
+    in-place upgrades by removing the static /etc/nginx/openmediavault-webgui.d/
+    openmediavault-ro-api.conf override so OMV's native PHP-FPM location block
+    serves /ro-api.php cleanly across PHP upgrades (postinst cleans up legacy
+    1.0.x files and reloads NGINX).
+  * Add OMV 8 runtime plugin parity in collectOmvExtras: WriteCache
+    (openmediavault-writecache), EnvVars (openmediavault-envvars), and
+    CollectdDisk (openmediavault-diskstats), plus writecache log inspection
+    (omv-writecache LogFileSpec with systemd journal fallback).
+  * Add dedicated allow_users scope toggle (section=users) exposing redacted
+    UserMgmt::getUserList and UserMgmt::getGroupList via explicit field
+    projection (stripping passwords, shadow hashes, aging metadata, emails,
+    and raw SSH public keys).
+  * Harden /ro-api.php: require Content-Type: application/json on POST (HTTP
+    415, matching OMV 8.9.4-1 CSRF hardening), reject ?token= URL query
+    parameters (HTTP 400) to prevent access-log leaks, enforce header-first
+    token precedence, cap POST bodies at 64 KiB, sanitize 500 errors, and emit
+    X-Frame-Options: DENY, Referrer-Policy: no-referrer, and CSP headers.
+  * Harden roapi.inc: extend redactSecrets() for key/value pair records
+    (EnvVars/BorgBackup) and inline multiline/PEM/quoted secrets, tighten
+    rpc_inspect allowlist and owning scope enforcement, add IPv6 and
+    IPv4-mapped CIDR matching via inet_pton() with fail-closed client IP
+    enforcement, write Infisical cache/status files atomically (0600), and
+    disable outbound HTTP redirects on Infisical calls.
+  * Modernize mcp/omv-ro-mcp.py to MCP 2025-03-26 (backward-compatible with
+    2024-11-05): add read-only ToolAnnotations on all 13 tools, expose 8
+    omv:// application/json resources (resources/list + resources/read),
+    send Authorization: Bearer header only, verify TLS by default on https://
+    hosts, block HTTP redirects, cap response size at 4 MiB, and add HTTP 502
+    PHP-FPM socket mismatch, 415, 404 rpc_not_found, and 400 query-token
+    error classifiers.
+  * Add automated Python MCP unit tests, PHP negative AuthZ/redaction tests,
+    and SHA-pinned GitHub Actions CI matrix across PHP 8.2 and PHP 8.4.
+
+ -- shurushetr <shurushetr@gmail.com>  Sun, 20 Dec 2026 12:00:00 -0500
+
 openmediavault-ro-api (1.0.2-1) stable; urgency=low
 
   * Fix OMV 7 RPC parameter schemas for Config::isDirty, PowerMgmt::getScheduleList,

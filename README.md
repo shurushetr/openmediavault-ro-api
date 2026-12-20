@@ -1,13 +1,13 @@
-# `openmediavault-ro-api` — Read-Only API & MCP Server for OpenMediaVault 7
+# `openmediavault-ro-api` — Read-Only API & MCP Server for OpenMediaVault 7 & 8
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-[![OpenMediaVault](https://img.shields.io/badge/Tested%20on%20OMV-7.x%20(Sandworm)-5aa3e8)](https://www.openmediavault.org/)
-[![MCP Compatible](https://img.shields.io/badge/MCP-12%20Read--Only%20Tools-10a37f)](https://modelcontextprotocol.io/)
+[![OpenMediaVault](https://img.shields.io/badge/OpenMediaVault-7%20(Sandworm)%20%7C%208%20(Synchrony)-5aa3e8)](https://www.openmediavault.org/)
+[![MCP Compatible](https://img.shields.io/badge/MCP%202025--03--26-13%20Tools%20%2B%208%20Resources-10a37f)](https://modelcontextprotocol.io/)
 
 Give AI coding assistants (**Claude Desktop, Claude Code, Cursor, Google Antigravity, VS Code Copilot, Windsurf, Cline**), dashboards, and infrastructure auditors **safe, strictly read-only visibility** into your OpenMediaVault NAS—**without** giving them your `admin` password, SSH root access, or permission to modify anything.
 
 > [!NOTE]
-> **Tested Environment Disclaimer:** This plugin, its Workbench UI definitions, and the installation guide below were built and verified on **OpenMediaVault 7.7.24-7 (`sandworm` / Debian 12 Bookworm)** with **`openmediavault-apt 7.0.3-1`**. Web UI menu paths, APT repository forms, or internal RPC schemas may differ on other OpenMediaVault releases.
+> **Compatibility & Upgrade Support:** `v1.1.0-1` supports both **OpenMediaVault 7 (`sandworm` / Debian 12 `bookworm` / PHP 8.2)** and **OpenMediaVault 8 (`synchrony` / Debian 13 `trixie` / PHP 8.4)**. `/ro-api.php` is served natively by OMV's own PHP-FPM location block, eliminating HTTP `502` socket mismatches across OMV 7 -> 8 in-place upgrades.
 
 ---
 
@@ -18,9 +18,10 @@ By default, OpenMediaVault's web RPC gateway (`/rpc.php` -> `OMV\Rpc\Proxy\Json:
 `openmediavault-ro-api` installs as a native `.deb` plugin inside OpenMediaVault 7 (`sandworm`) / 8 (`synchrony`) and provides a **dedicated, session-free, server-enforced Read-Only endpoint (`/ro-api.php` -> `RoApi::query`)**:
 
 - **Strictly Read-Only by Design:** Exposes zero `set`, `delete`, `applyChanges`, or shell-execution methods to token clients. Even its dynamic plugin inspector (`omv_inspect_rpc`) enforces a server-side allowlist that permits only read-only getters (`get*`, `enumerate*`, `list*`, `is*`, `has*`, `status*`).
-- **Automatic Password & Secret Redaction:** Every response is scrubbed inside `omv-engined` *before* it leaves your NAS. Passwords, private keys, API tokens, WireGuard keys, and NUT/SMB secrets are replaced with `***REDACTED***`.
-- **Full `omv-extras` Support:** Audits both core OpenMediaVault services and `omv-extras` plugins (Docker Compose, MergerFS, SnapRAID, ZFS, KVM/Libvirt, WireGuard, BorgBackup, RemoteMount, LUKS, MD RAID, iSCSI, CPU Temp, and more).
-- **Built for AI Agents:** Includes an inline `_agent_feedback` block on every response plus dedicated `omv_get_diagnostics` and `omv_get_logs` tools so AI agents can self-diagnose permission scopes, service latency, and daemon logs.
+- **Hardened HTTP Endpoint (OMV 8.9.4+ Parity):** Requires `Content-Type: application/json` on `POST` (returning HTTP `415` otherwise to block cross-site form/plain-text CSRF), rejects `?token=` URL query parameters (`400`) to prevent NGINX access-log leakage, enforces header-first token auth (`Authorization: Bearer` / `X-OMV-RO-Token`), caps `POST` bodies at 64 KiB, and emits `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.
+- **Automatic Password & Secret Redaction:** Every response is scrubbed inside `omv-engined` *before* it leaves your NAS—including key/value pair records from `EnvVars` and `BorgBackup`. Local user/group audits (`section=users`) use an explicit field allowlist that strips passwords, shadow hashes, aging metadata, emails, and raw SSH public keys.
+- **Full OMV 7 & OMV 8 `omv-extras` Support:** Audits both core OpenMediaVault services and plugins across OMV 7 and OMV 8 (**WriteCache**, **EnvVars**, **CollectdDisk / Disk Stats**, Docker Compose, MergerFS, SnapRAID, ZFS, KVM/Libvirt, WireGuard, BorgBackup, RemoteMount, LUKS, MD RAID, iSCSI, CPU Temp, Flashmemory, MinIO, and more).
+- **MCP `2025-03-26` Native:** Negotiates `2025-03-26` / `2024-11-05`, annotates all 13 tools with `readOnlyHint: true`, exposes 8 `omv://` JSON resources (`resources/list` + `resources/read`), and ships an inline `_agent_feedback` block plus HTTP `502` PHP-FPM socket mismatch guidance.
 - **Native OMV Workbench & Service Integration:** Integrates with **`Services` -> `Read-Only API`**, **`Diagnostics` -> `Services` -> `Overview`** (`Engined\Module\RoApi`), and **`Diagnostics` -> `System Logs` -> `Logs` -> `Read-Only API`**.
 - **Safe Uninstall Guarantee:** Removing or purging the plugin **never** deletes your saved settings in `/etc/openmediavault/config.xml`.
 
@@ -33,14 +34,14 @@ By default, OpenMediaVault's web RPC gateway (`/rpc.php` -> `OMV\Rpc\Proxy\Json:
 
 ## Quick Start (3 Minutes)
 
-### Step 1: Install the Plugin in OpenMediaVault 7 (100% Web UI)
+### Step 1: Install the Plugin in OpenMediaVault 7 or 8 (100% Web UI)
 
 1. In the OpenMediaVault Web UI, go to **`System` -> `Plugins`**, search for **`openmediavault-apt`**, install it if not already installed, and apply the yellow configuration banner.
 2. Go to **`System` -> `Update Management` -> `Settings` -> `Other Software`** and click **`Create`** (`+`):
    - **Enabled:** Checked
    - **Types:** `deb`
    - **URIs:** `https://raw.githubusercontent.com/shurushetr/openmediavault-ro-api/main/repo`
-   - **Suites:** `sandworm`
+   - **Suites:** `synchrony` *(for OMV 8 / Debian 13 `trixie`)* or `sandworm` *(for OMV 7 / Debian 12 `bookworm`)* — `trixie`, `bookworm`, and `stable` suites are also published.
    - **Components:** `main`
    - **GPG Key:** Paste the armored public key below (also in [`repo/openmediavault-ro-api.asc`](repo/openmediavault-ro-api.asc)):
      ```text
@@ -85,7 +86,7 @@ By default, OpenMediaVault's web RPC gateway (`/rpc.php` -> `OMV\Rpc\Proxy\Json:
 2. Ensure **`Enabled`** is checked.
 3. Under **`Read-Only API token`**, click the **eye icon** to reveal your auto-generated 64-character token and copy it.
    - *Tip:* To generate a brand-new token at any time, check **"Generate new random 256-bit token on save"** and click **Save**.
-4. Check **`Allowed client IPs / subnets`** (defaults to standard private LAN ranges: `127.0.0.1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16`).
+4. Check **`Allowed client IPs / subnets`** (defaults to standard loopback and private LAN ranges: `127.0.0.1, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16`).
 
 <!-- SCREENSHOT 3 PLACEHOLDER -->
 <!--
@@ -158,7 +159,7 @@ Choose your AI client below and replace:
   }
 }
 ```
-Restart Claude Desktop. You will see the 12 `omv_*` tools under the tools icon.
+Restart Claude Desktop. You will see the 13 annotated `omv_*` tools and 8 `omv://` resources.
 </details>
 
 <details>
@@ -333,7 +334,7 @@ Set-Content -NoNewline -Path "$env:USERPROFILE\.config\omv-ro\token" -Value "YOU
 icacls "$env:USERPROFILE\.config\omv-ro\token" /inheritance:r /grant:r "$($env:USERNAME):R"
 ```
 
-Then reference `OMV_RO_API_TOKEN_FILE` in your MCP config (works on both Linux and Windows):
+Then reference `OMV_RO_API_TOKEN_FILE` in your MCP config (works on both Linux and Windows). If `OMV_HOST` uses `https://` with a self-signed LAN certificate, configure `SSL_CERT_FILE` or explicitly set `"OMV_VERIFY_SSL": "false"` (TLS verification defaults to `"true"`):
 
 ```json
 "env": {
@@ -345,22 +346,38 @@ Then reference `OMV_RO_API_TOKEN_FILE` in your MCP config (works on both Linux a
 
 ---
 
-## Available MCP Tools (12 Read-Only Tools)
+## Available MCP Tools (13 Read-Only Tools) & MCP Resources
+
+All 13 tools are annotated with MCP `2025-03-26` read-only hints (`{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}`) so compatible MCP clients can safely auto-approve read-only queries.
 
 | MCP Tool | API Section | What It Audits |
 | :--- | :--- | :--- |
 | **`omv_get_overview`** | `overview` | Hostname, OMV/kernel version, CPU/RAM/load, uptime, NTP settings, pending config changes (`isDirty`), service states, WebGUI & SSH settings. |
 | **`omv_get_disks_and_smart`** | `disks` | Physical block devices (`DiskMgmt`), temperatures, S.M.A.R.T. health assessments, attributes, and self-test logs (optional `devicefile` filter). |
-| **`omv_get_storage_and_filesystems`** | `storage` | Filesystems, mount points (`/etc/fstab`), disk usage/capacity, Linux MD RAID (`/proc/mdstat`), and ZFS pool status (`zpool status`). |
+| **`omv_get_storage_and_filesystems`** | `storage` | Filesystems, mount points (`/etc/fstab`), disk usage/capacity, Linux MD RAID (`MdMgmt` + `/proc/mdstat`), and ZFS pool status (`zpool status`). |
 | **`omv_get_shares_and_exports`** | `shares` | Shared folders, filesystem snapshots, SMB/CIFS shares, and NFS exports (with passwords redacted). |
-| **`omv_get_ups_and_power`** | `ups` | NUT / UPS configuration, live `upsc` battery/load/runtime telemetry, redacted `/etc/nut/*.conf` files, standby/power schedules, and cron jobs. |
+| **`omv_get_users_and_groups`** | `users` | Redacted local users (`UserMgmt.getUserList`) and groups (`UserMgmt.getGroupList`) for SMB/NFS UID/GID ownership audits. Passwords, shadow hashes, aging metadata, emails, and raw SSH public keys are stripped server-side. |
+| **`omv_get_ups_and_power`** | `ups` | NUT / UPS configuration, live `upsc` telemetry, redacted `/etc/nut/*.conf` files, standby/power schedules, and cron jobs. |
 | **`omv_get_network_and_services`** | `network` | Network interfaces, DNS/gateway, proxy settings, TLS & SSH certificate metadata, and service status. |
 | **`omv_get_apt_and_plugins`** | `apt` | Installed `openmediavault-*` plugins, APT repository settings, and pending package upgrades. |
-| **`omv_get_omv_extras`** | `omv_extras` | Auto-detects and audits installed **`omv-extras`** & community/official plugins: **Compose/Docker** (containers, stats, compose files, volumes, networks, images), **MergerFS**, **SnapRAID**, **ZFS**, **KVM/Libvirt**, **WireGuard**, **BorgBackup**, **RemoteMount**, **LUKS**, **MD RAID (`MdMgmt`)**, **MinIO (`openmediavault-s3`)**, **APT Sources (`AptMgmt`)**, **iSCSI/TGT**, **CpuTemp** (including full sensor dump), **Autoshutdown**, **Flashmemory**, **Rsnapshot**, **UsbBackup**, **Symlinks**, **ResetPerms**, **Scripts**, **ClamAV**, **Bcache**, **Podman**, **FTP/SFTP**, and **MiniDLNA**. |
+| **`omv_get_omv_extras`** | `omv_extras` | Auto-detects and audits installed **`omv-extras`** & official OMV 7/8 plugins: **WriteCache** (`openmediavault-writecache`), **EnvVars** (`openmediavault-envvars`, with secret env values redacted), **CollectdDisk** (`openmediavault-diskstats`), **Compose/Docker**, **MergerFS**, **SnapRAID**, **ZFS**, **KVM/Libvirt**, **WireGuard**, **BorgBackup**, **RemoteMount**, **LUKS**, **MD RAID (`MdMgmt`)**, **MinIO**, **APT Sources (`AptMgmt`)**, **iSCSI/TGT**, **CpuTemp**, **Autoshutdown**, **Flashmemory**, **Rsnapshot**, **UsbBackup**, **Symlinks**, **ResetPerms**, **Scripts**, **ClamAV**, **Bcache**, **Podman**, **FTP/SFTP**, and **MiniDLNA**. |
 | **`omv_inspect_rpc`** | `rpc_inspect` | **Dynamic Read-Only Plugin Inspector:** Call with empty arguments to discover *all* registered RPC services in `omv-engined` and their read-only methods, or pass `rpc_service` + `rpc_method` to query any newly installed plugin while the server blocks all mutating/exec methods. |
 | **`omv_get_redacted_config_xml`** | `config_xml` | Complete `/etc/openmediavault/config.xml` tree parsed as JSON with server-side recursive secret redaction. |
-| **`omv_get_logs`** | `logs` | Reads up to 500 redacted log lines from `roapi` (plugin audit log), `syslog`, `daemon`, `messages`, `auth`, `smartd`, `smb`, `rsync`, `nut`, `engined`, `nginx`, or `nfs`. |
+| **`omv_get_logs`** | `logs` | Reads up to 500 redacted log lines from `roapi`, `syslog`, `daemon`, `messages`, `auth`, `smartd`, `smb`, `rsync`, `writecache`, `nut`, `engined`, `nginx`, or `nfs`. |
 | **`omv_get_diagnostics`** | `diagnostics` | **Agent Self-Diagnostic & Feedback Tool:** Returns plugin version/config state, enabled vs. disabled scopes, Infisical sync health, live latency probes across 10 core OMV RPC services, and recent Read-Only API log entries. |
+
+### Available MCP Resources (`resources/list` + `resources/read`)
+
+| Resource URI | MIME Type | Backing Section |
+| :--- | :--- | :--- |
+| `omv://overview` | `application/json` | `overview` |
+| `omv://storage/disks` | `application/json` | `disks` |
+| `omv://storage/filesystems` | `application/json` | `storage` |
+| `omv://shares` | `application/json` | `shares` |
+| `omv://users` | `application/json` | `users` |
+| `omv://ups` | `application/json` | `ups` |
+| `omv://network` | `application/json` | `network` |
+| `omv://diagnostics` | `application/json` | `diagnostics` |
 
 ---
 
@@ -371,15 +388,15 @@ Every API call includes an `_agent_feedback` block so AI agents immediately see 
 
 ```json
 "_agent_feedback": {
-  "plugin_version": "1.0.2-1",
+  "plugin_version": "1.1.0-1",
   "section": "omv_extras",
   "client_ip": "192.168.1.100",
-  "timestamp": "2026-10-28T08:00:00-04:00",
+  "timestamp": "2026-12-20T12:00:00-05:00",
   "duration_ms": 22.4,
   "partial_errors_count": 0,
   "partial_errors": [],
   "enabled_scopes": [
-    "overview", "disks", "storage", "shares", "ups", "network",
+    "overview", "disks", "storage", "shares", "users", "ups", "network",
     "apt", "omv_extras", "rpc_inspect", "config_xml", "logs", "diagnostics"
   ],
   "disabled_scopes": [],
@@ -405,13 +422,13 @@ You can inspect all Read-Only API activity directly inside the OpenMediaVault We
 | **Enabled** | `enable` | `true` | Master switch for `/ro-api.php` (`RoApi::query`). |
 | **Read-Only API token** | `apitoken` | Auto-generated 256-bit hex | Bearer token required to query the API. |
 | **Generate new random 256-bit token on save** | `regeneratetoken` | `false` | Generates a fresh 64-character CSPRNG hex token when saving and resets the checkbox to `false`. |
-| **Allowed client IPs / subnets** | `allowedips` | `127.0.0.1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16` | Comma-separated IPv4 addresses or CIDR blocks allowed to query the API (`*` allows any IP with a valid token). |
+| **Allowed client IPs / subnets** | `allowedips` | `127.0.0.1, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16` | Comma-separated IPv4/IPv6 addresses or CIDR blocks allowed to query the API (`*` allows any IP with a valid token). |
 | **Invalid token delay (ms)** | `faildelayms` | `200` (`0`–`5000`) | Brute-force rate-limit delay when an invalid token or unauthorized IP is rejected. |
 | **Syslog audit logging** | `auditlog` | `errors_only` | `errors_only` (unauthorized/rejected requests), `all` (every query + rejections), or `off`. |
 | **Comment** | `comment` | *(empty)* | Optional note (e.g., which dashboard or MCP agent uses this token). |
 
 ### Section 2: Allowed Read-Only Data Scopes & Redaction
-Granularly enable or disable any of the 12 read-only scopes (`allow_overview`, `allow_disks`, `allow_storage`, `allow_shares`, `allow_ups`, `allow_network`, `allow_apt`, `allow_omv_extras`, `allow_rpc_inspect`, `allow_configxml`, `allow_logs`, `allow_diagnostics`) or add custom comma-separated key substrings to **`Redacted key patterns`** (`redactpatterns`).
+Granularly enable or disable any of the 13 read-only scopes (`allow_overview`, `allow_disks`, `allow_storage`, `allow_shares`, `allow_users`, `allow_ups`, `allow_network`, `allow_apt`, `allow_omv_extras`, `allow_rpc_inspect`, `allow_configxml`, `allow_logs`, `allow_diagnostics`) or add custom comma-separated key substrings to **`Redacted key patterns`** (`redactpatterns`).
 
 ### Section 3: Optional Infisical Universal Auth Token Sync
 For homelabs and teams using [**Infisical**](https://infisical.com) (Cloud or self-hosted), check **"Pull token from Infisical"** (`infisicalenable`) to have OpenMediaVault automatically fetch and cache (`/run/openmediavault-ro-api.cache`, `0600`) the expected token using a read-only Machine Identity (`infisicalurl`, `infisicalprojectid`, `infisicalenv`, `infisicalpath`, `infisicalsecretkey`, `infisicalclientid`, `infisicalclientsecret`, `infisicalcachettl`, `infisicalverifyssl`, `infisicalfallback`).
@@ -435,7 +452,7 @@ On the MCP client side, if you use the Infisical CLI, you can omit `OMV_RO_API_T
 
 ## Direct HTTP API Usage (Without MCP)
 
-You can also query `/ro-api.php` directly from any script, monitoring tool, or dashboard via HTTP `POST` or `GET`:
+You can also query `/ro-api.php` directly from any script, monitoring tool, or dashboard via HTTP `POST` (requiring `Content-Type: application/json`) or `GET` using `Authorization: Bearer` or `X-OMV-RO-Token` headers. Passing `?token=` in URL query parameters is rejected with HTTP `400` to prevent access-log token leakage.
 
 #### Linux (`curl` — POST JSON-RPC or GET with Bearer Header)
 ```bash
@@ -474,12 +491,11 @@ openmediavault-ro-api/
 │   ├── changelog
 │   ├── control                                                   # Section: utils, XB-Plugin-Section: utilities
 │   ├── copyright
-│   ├── install                                                   # Maps etc/, srv/, usr/, var/ into package root
-│   ├── openmediavault-ro-api.postinst                            # Runs omv-confdbadm create & configures nginx socket
+│   ├── install                                                   # Maps srv/, usr/, var/ into package root
+│   ├── openmediavault-ro-api.postinst                            # Runs omv-confdbadm create & cleans legacy nginx override
 │   ├── openmediavault-ro-api.postrm                              # Non-destructive removal (preserves config.xml)
 │   ├── openmediavault-ro-api.triggers                            # activate-noawait update-workbench / restart-engined
 │   └── rules
-├── etc/nginx/openmediavault-webgui.d/openmediavault-ro-api.conf  # Routes /ro-api.php to OMV WebGUI PHP-FPM socket
 ├── srv/salt/omv/deploy/roapi/default.sls                         # SaltStack deployment state (omv-salt deploy run roapi)
 ├── usr/share/openmediavault/
 │   ├── confdb/create.d/conf.service.roapi.sh                     # Seeds /config/services/roapi in config.xml
@@ -496,24 +512,33 @@ openmediavault-ro-api/
 │       ├── navigation.d/services.roapi.yaml                      # Workbench sidebar navigation item
 │       └── route.d/services.roapi.yaml                           # Angular Workbench route definition
 ├── var/www/openmediavault/ro-api.php                             # Session-free token-authenticated HTTP entry point
-├── mcp/omv-ro-mcp.py                                             # Zero-dependency Python MCP server (Linux & Windows)
+├── mcp/omv-ro-mcp.py                                             # Zero-dependency Python MCP 2025-03-26 server
+├── tests/
+│   ├── test_omv_ro_mcp.py                                        # Pure stdlib Python unit tests for MCP server
+│   └── test_roapi_security.php                                   # PHP 8.2/8.4 negative AuthZ & redaction test suite
 ├── scripts/build-apt-repo.sh                                     # Builds GPG-signed Debian APT repository (DEB822)
 └── build-deb.sh                                                  # Standalone .deb builder
 ```
 
 ---
 
-## Building from Source
+## Building & Testing from Source
 
 On Debian / Ubuntu (or WSL2 on Windows):
 
 ```bash
+# Run MCP Python tests (stdlib only)
+python3 -m unittest discover -s tests -v
+
+# Run PHP negative AuthZ & redaction tests (PHP 8.2 or 8.4)
+php -d error_reporting=E_ALL -d display_errors=1 tests/test_roapi_security.php
+
 # Build .deb package
 ./build-deb.sh
-# Output: dist/openmediavault-ro-api_1.0.0-1_all.deb
+# Output: dist/openmediavault-ro-api_1.1.0-1_all.deb
 
-# Build signed Debian APT repository (dists/sandworm, bookworm, synchrony, trixie)
-./scripts/build-apt-repo.sh dist/openmediavault-ro-api_1.0.0-1_all.deb dist/apt-repo
+# Build signed Debian APT repository (dists/sandworm, bookworm, synchrony, trixie, stable)
+./scripts/build-apt-repo.sh dist/openmediavault-ro-api_1.1.0-1_all.deb dist/apt-repo
 ```
 
 Or using standard Debian build tools:

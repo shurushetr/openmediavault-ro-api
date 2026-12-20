@@ -4,7 +4,7 @@
 # Compatible with:
 #   1. OpenMediaVault 7/8 `openmediavault-apt` UI (DEB822 URIs / Suites / Components / Key)
 #   2. `omv-extras`-style 1-line installer (`wget -O - <REPO_URL>/install | sudo bash`)
-#   3. Direct `.deb` download (`<REPO_URL>/openmediavault-ro-api_1.0.0-1_all.deb`)
+#   3. Direct `.deb` download (`<REPO_URL>/openmediavault-ro-api_<version>_all.deb`)
 #
 # Usage:
 #   ./scripts/build-apt-repo.sh <deb_file> <output_repo_dir> [public_repo_url]
@@ -140,11 +140,20 @@ echo ":: Installing openmediavault-ro-api APT keyring..."
 curl -fsSL "\${REPO_URL}/openmediavault-ro-api-keyring.gpg" -o "\${KEYRING}"
 chmod 0644 "\${KEYRING}"
 
-echo ":: Configuring DEB822 APT source (\${SOURCES_FILE})..."
+SUITE="stable"
+if [ -r /etc/os-release ]; then
+    OS_CODENAME="\$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release | head -n 1 | tr -d "\"'")"
+    case "\${OS_CODENAME}" in
+        trixie)   SUITE="synchrony" ;;
+        bookworm) SUITE="sandworm" ;;
+    esac
+fi
+
+echo ":: Configuring DEB822 APT source (\${SOURCES_FILE}, suite=\${SUITE})..."
 cat << DEB822 > "\${SOURCES_FILE}"
 Types: deb
 URIs: \${REPO_URL}
-Suites: sandworm
+Suites: \${SUITE}
 Components: main
 Signed-By: \${KEYRING}
 DEB822
