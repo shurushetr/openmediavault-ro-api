@@ -20,26 +20,14 @@ case "$1" in
 		chown root:adm "${LOG_FILE}" 2>/dev/null || :
 		printf "%s INFO [lifecycle] 127.0.0.1 openmediavault-ro-api package configured and ready\n" "$(date -Iseconds)" >> "${LOG_FILE}" || :
 
-		# Auto-detect the active OMV WebGUI PHP-FPM socket (PHP 8.2 on OMV 7, PHP 8.4 on OMV 8)
-		NGINX_CONF="/etc/nginx/openmediavault-webgui.d/openmediavault-ro-api.conf"
-		if [ -f "${NGINX_CONF}" ]; then
-			FPM_SOCK=""
-			if [ -f /etc/nginx/sites-available/openmediavault-webgui ]; then
-				FPM_SOCK=$(sed -n 's/.*fastcgi_pass[[:space:]]\+unix:\([^;]*openmediavault-webgui\.sock\);.*/\1/p' /etc/nginx/sites-available/openmediavault-webgui | head -n 1)
-			fi
-			if [ -z "${FPM_SOCK}" ]; then
-				for candidate in /run/php/php*-fpm-openmediavault-webgui.sock; do
-					if [ -S "${candidate}" ]; then
-						FPM_SOCK="${candidate}"
-						break
-					fi
-				done
-			fi
-			if [ -n "${FPM_SOCK}" ]; then
-				sed -i "s|unix:/run/php/php[^;]*-fpm-openmediavault-webgui\.sock|unix:${FPM_SOCK}|g" "${NGINX_CONF}" || :
-			fi
+		# WHY: Remove any lingering 1.0.x static PHP-FPM socket override and always
+		# reload NGINX on configure. Because 1.0.x did not register that snippet as a
+		# conffile, dpkg removes it during unpack before postinst runs, so NGINX
+		# must still be reloaded to drop the stale in-memory php8.2-fpm block.
+		LEGACY_NGINX_CONF="/etc/nginx/openmediavault-webgui.d/openmediavault-ro-api.conf"
+		if [ -f "${LEGACY_NGINX_CONF}" ]; then
+			rm -f "${LEGACY_NGINX_CONF}"
 		fi
-
 		if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
 			systemctl reload nginx 2>/dev/null || service nginx reload 2>/dev/null || :
 		fi
