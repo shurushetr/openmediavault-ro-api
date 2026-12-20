@@ -1,6 +1,8 @@
 # `openmediavault-ro-api` — Read-Only API & MCP Server for OpenMediaVault 7 & 8
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+[![CI Lint & Security Tests](https://github.com/shurushetr/openmediavault-ro-api/actions/workflows/ci.yml/badge.svg)](https://github.com/shurushetr/openmediavault-ro-api/actions/workflows/ci.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/shurushetr/openmediavault-ro-api)](https://github.com/shurushetr/openmediavault-ro-api/releases/latest)
 [![OpenMediaVault](https://img.shields.io/badge/OpenMediaVault-7%20(Sandworm)%20%7C%208%20(Synchrony)-5aa3e8)](https://www.openmediavault.org/)
 [![MCP Compatible](https://img.shields.io/badge/MCP%202025--03--26-13%20Tools%20%2B%208%20Resources-10a37f)](https://modelcontextprotocol.io/)
 
@@ -33,6 +35,9 @@ By default, OpenMediaVault's web RPC gateway (`/rpc.php` -> `OMV\Rpc\Proxy\Json:
 ---
 
 ## Quick Start (3 Minutes)
+
+> [!IMPORTANT]
+> **Upgrading from `1.0.x` (and OMV 7 -> 8):** Run `apt-get update && apt-get upgrade` (or update in `System -> Update Management`); `postinst` automatically removes the legacy `php8.2-fpm` NGINX override and reloads NGINX while preserving `/etc/openmediavault/config.xml`. Three `v1.1.0` security defaults apply to custom callers: `?token=` query strings are rejected (`400`, use `Authorization: Bearer` or `X-OMV-RO-Token`), `POST` requires `Content-Type: application/json` (`415`), and `omv-ro-mcp.py` defaults to `OMV_VERIFY_SSL=true` on `https://` hosts (configure `SSL_CERT_FILE` or `OMV_VERIFY_SSL=false` for self-signed LAN certificates).
 
 ### Step 1: Install the Plugin in OpenMediaVault 7 or 8 (100% Web UI)
 
@@ -110,6 +115,14 @@ chmod +x ~/.local/bin/omv-ro-mcp.py
 ```powershell
 New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.local\bin" | Out-Null
 Invoke-WebRequest -Uri "https://raw.githubusercontent.com/shurushetr/openmediavault-ro-api/main/mcp/omv-ro-mcp.py" -OutFile "$env:USERPROFILE\.local\bin\omv-ro-mcp.py"
+```
+
+#### Quick Connectivity Smoke Test (Optional)
+Verify your NAS endpoint, token, and enabled scopes directly from the terminal before restarting your AI client (run `omv-ro-mcp.py --help` for all options):
+
+```bash
+OMV_HOST="http://192.168.1.50" OMV_RO_API_TOKEN="YOUR_64_CHAR_TOKEN" \
+  python3 ~/.local/bin/omv-ro-mcp.py --test diagnostics
 ```
 
 ---
