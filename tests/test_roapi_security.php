@@ -446,6 +446,20 @@ namespace {
     $redacted = invokePrivate($svc, 'redactSecrets', [[
         'password' => 'topsecret',
         'passno' => '2',
+        'client_credentials_configured' => false,
+        'passwordauthentication' => true,
+        'auth' => 'dXNlcjpwYXNz',
+        'auth_header' => 'Bearer secret-hdr',
+        'auth-header' => 'secret-dash-hdr',
+        'auth_headers' => 'secret-plural-hdr',
+        'authorization' => 'Basic dXNlcjpwYXNz',
+        'basic_auth' => 'user:secret',
+        'redis_auth' => 'redis-secret',
+        'proxy_auth' => 'proxy-secret',
+        'docker_auth' => 'base64-docker-secret',
+        'available_sources' => [
+            'auth' => 'spoofed-secret-outside-logs',
+        ],
         'nested' => ['privatekey' => 'synthetic-key-material', 'safe' => 'hello'],
         'env_vars' => [
             ['name' => 'OMV_DB_PASSWORD', 'value' => 'hunter2'],
@@ -468,6 +482,18 @@ namespace {
     ], $patterns]);
     assertSame('***REDACTED***', $redacted['password'], "Top-level password redacted");
     assertSame('2', $redacted['passno'], "Benign fstab passno field preserved");
+    assertSame(false, $redacted['client_credentials_configured'], "Boolean metadata flag preserved");
+    assertSame(true, $redacted['passwordauthentication'], "Boolean SSH auth flag preserved");
+    assertSame('***REDACTED***', $redacted['auth'], "Bare auth secret redacted");
+    assertSame('***REDACTED***', $redacted['auth_header'], "auth_header redacted");
+    assertSame('***REDACTED***', $redacted['auth-header'], "auth-header redacted");
+    assertSame('***REDACTED***', $redacted['auth_headers'], "auth_headers redacted");
+    assertSame('***REDACTED***', $redacted['authorization'], "authorization header redacted");
+    assertSame('***REDACTED***', $redacted['basic_auth'], "basic_auth redacted");
+    assertSame('***REDACTED***', $redacted['redis_auth'], "redis_auth redacted");
+    assertSame('***REDACTED***', $redacted['proxy_auth'], "proxy_auth redacted");
+    assertSame('***REDACTED***', $redacted['docker_auth'], "docker_auth redacted");
+    assertSame('***REDACTED***', $redacted['available_sources']['auth'], "Spoofed available_sources.auth redacted outside section=logs");
     assertSame('***REDACTED***', $redacted['nested']['privatekey'], "Nested privatekey redacted");
     assertSame('hello', $redacted['nested']['safe'], "Benign field preserved");
     assertSame('***REDACTED***', $redacted['env_vars'][0]['value'], "EnvVars PASSWORD value redacted");
@@ -630,7 +656,7 @@ namespace {
     assertSame(1, $usersResp['summary']['user_count'], "Users section returns user_count=1");
     assertSame('bob', $usersResp['users']['data'][0]['name'], "Users section returns projected user");
     assertTrue(!array_key_exists('password', $usersResp['users']['data'][0]), "Users section strips password");
-    assertSame('1.1.0-1', $usersResp['_agent_feedback']['plugin_version'], "Plugin version synced to 1.1.0-1");
+    assertSame('1.1.1-1', $usersResp['_agent_feedback']['plugin_version'], "Plugin version synced to 1.1.1-1");
 
     // OMV 8 omv_extras parity: WriteCache + EnvVars + CollectdDisk active, Flashmemory + MinIO absent
     \OMV\Rpc\ServiceManager::$services = [
@@ -723,6 +749,15 @@ namespace {
         $caught = $e->getHttpStatusCode();
     }
     assertSame(400, $caught, "Traversal devicefile throws 400");
+
+    // section=logs preserves static available_sources.auth description while keeping global auth redaction intact
+    \OMV\Config\Database::$mockConfig['allow_logs'] = true;
+    $logsResp = $svc->query(['token' => $validToken, 'section' => 'logs', 'logfile' => 'roapi', '_client_ip' => '192.0.2.10'], $adminCtx);
+    assertSame(
+        'Authentication log (LogFile::getList id=auth)',
+        $logsResp['available_sources']['auth'],
+        "section=logs preserves static available_sources.auth description"
+    );
 
     // Invalid section -> 400
     $caught = null;

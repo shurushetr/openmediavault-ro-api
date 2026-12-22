@@ -13,7 +13,7 @@
  */
 class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
 {
-    private const PLUGIN_VERSION = "1.1.0-1";
+    private const PLUGIN_VERSION = "1.1.1-1";
     private const CACHE_FILE = "/run/openmediavault-ro-api.cache";
     private const STATUS_FILE = "/run/openmediavault-ro-api.status.json";
     private const LOG_FILE = "/var/log/openmediavault-ro-api.log";
@@ -336,7 +336,12 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         }
 
         $patterns = $this->parseRedactPatterns((string)($cfg['redactpatterns'] ?? ''));
-        return $this->redactSecrets($data, $patterns);
+        // WHY: Only exempt the static logs available_sources.auth description label
+        // for section=logs so global "auth" secret redaction stays fail-closed everywhere else.
+        $exemptPaths = in_array($section, ["logs", "log", "system_logs"], true)
+            ? ["available_sources.auth"]
+            : [];
+        return $this->redactSecrets($data, $patterns, "", $exemptPaths);
     }
 
     private function isScopeFlagEnabled(array $cfg, string $flagKey): bool
@@ -1559,7 +1564,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             "secret", "secrets", "token", "tokens",
             "key", "keys", "psk", "privatekey", "privatekeys",
             "credential", "credentials", "bearer", "cookie", "cookies",
-            "auth", "shadow", "passphrase", "connectionstring", "dsn",
+            "auth", "authorization", "authheader", "shadow", "passphrase", "connectionstring", "dsn",
         ];
         foreach ($tokens as $tok) {
             if (in_array($tok, $wordSensitiveTokens, true)) {
@@ -1585,7 +1590,7 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
         return false;
     }
 
-    private function redactSecrets($data, array $patterns)
+    private function redactSecrets($data, array $patterns, string $path = "", array $exemptPaths = [])
     {
         if (is_array($data)) {
             // WHY: OMV 8 EnvVars::getList, BorgBackup::getEnvVarList, and generic plugin
@@ -1607,14 +1612,23 @@ class OMVRpcServiceRoApi extends \OMV\Rpc\ServiceAbstract
             $out = [];
             foreach ($data as $k => $v) {
                 $keyStr = (string)$k;
-                if (
+                $childPath = ($path === "") ? $keyStr : ($path . "." . $keyStr);
+                if (in_array($childPath, $exemptPaths, true)) {
+                    $out[$k] = $v;
+                } elseif (
                     ($redactSiblingValue && $keyStr === 'value') ||
                     ($redactSiblingEnvValue && $keyStr === 'envvalue') ||
                     $this->matchesRedactPattern($keyStr, $patterns)
                 ) {
-                    $out[$k] = ($v !== "" && $v !== null) ? "***REDACTED***" : $v;
+                    // WHY: Boolean status/config flags (e.g. client_credentials_configured,
+                    // passwordauthentication) never hold secret material.
+                    if (is_bool($v) || $v === "" || $v === null) {
+                        $out[$k] = $v;
+                    } else {
+                        $out[$k] = "***REDACTED***";
+                    }
                 } else {
-                    $out[$k] = $this->redactSecrets($v, $patterns);
+                    $out[$k] = $this->redactSecrets($v, $patterns, $childPath, $exemptPaths);
                 }
             }
             return $out;
