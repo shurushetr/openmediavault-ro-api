@@ -97,11 +97,19 @@ jobs:
         run: |
           chmod +x build-deb.sh scripts/build-apt-repo.sh
           ./build-deb.sh dist
-          dpkg-deb --contents dist/*.deb
-          if dpkg-deb --contents dist/*.deb | grep -q "openmediavault-webgui.d/openmediavault-ro-api.conf"; then
+          DEB_CONTENTS="$(dpkg-deb --contents dist/*.deb)"
+          printf '%s\n' "${DEB_CONTENTS}"
+          if grep -Fq -- "openmediavault-webgui.d/openmediavault-ro-api.conf" <<< "${DEB_CONTENTS}"; then
             echo "ERROR: Legacy NGINX override found inside built .deb!"
             exit 1
           fi
+          for deploy_dir in srv/salt/omv/deploy/*/; do
+            test -f "${deploy_dir}init.sls" || { echo "ERROR: Missing ${deploy_dir}init.sls required by OMV 8 omv-salt stage run deploy"; exit 1; }
+            if ! grep -Fq -- "${deploy_dir}init.sls" <<< "${DEB_CONTENTS}"; then
+              echo "ERROR: ${deploy_dir}init.sls missing from built .deb!"
+              exit 1
+            fi
+          done
           ./scripts/build-apt-repo.sh dist/openmediavault-ro-api_*.deb dist/apt-repo-verify
           bash -n dist/apt-repo-verify/install
           shellcheck -S warning dist/apt-repo-verify/install
