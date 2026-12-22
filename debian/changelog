@@ -1,3 +1,18 @@
+openmediavault-ro-api (1.1.1-1) stable; urgency=high
+
+  * Fix OMV 8 (Synchrony) `omv-salt stage run deploy` compilation failure by
+    adding `srv/salt/omv/deploy/roapi/init.sls` (including `.default`),
+    required because OMV 8 dynamically includes every `/srv/salt/omv/deploy/*`
+    directory as `- .<dir>`.
+  * Avoid over-redacting boolean metadata flags (`client_credentials_configured`,
+    `passwordauthentication`) and the `logs` `available_sources.auth`
+    description while continuing to redact all string/array secret values
+    (including `authorization` and `auth_header`).
+  * Add CI and release `.deb` regression gates verifying every
+    `srv/salt/omv/deploy/*/` state directory ships `init.sls`.
+
+ -- shurushetr <shurushetr@gmail.com>  Mon, 21 Dec 2026 19:02:00 -0500
+
 openmediavault-ro-api (1.1.0-1) stable; urgency=medium
 
   * Fix HTTP 502 Bad Gateway on OpenMediaVault 7 -> 8 (PHP 8.2 -> PHP 8.4)

@@ -1,5 +1,5 @@
 Package: openmediavault-ro-api
-Version: 1.1.0-1
+Version: 1.1.1-1
 Section: utils
 Plugin-Section: utilities
 Priority: optional
@@ -12,9 +12,9 @@ Description: openmediavault Read-Only API plugin
  granular per-scope access controls, automatic password and secret
  redaction, IP/CIDR allowlisting, native System Logs integration,
  and optional Infisical Universal Auth token synchronization.
-Filename: pool/main/o/openmediavault-ro-api/openmediavault-ro-api_1.1.0-1_all.deb
-Size: 28420
-MD5sum: 379be6951aefdfc8f78711a334b5f78f
-SHA1: 17ba0fb7d40c0f12ae225507832ab593b870c714
-SHA256: 7f5ef212944f7fd461ba56c299d83f7be18832d0b19f8c5b4dbb47a15a101de3
+Filename: pool/main/o/openmediavault-ro-api/openmediavault-ro-api_1.1.1-1_all.deb
+Size: 29116
+MD5sum: 3809bf0887eb53aefe9be1d7e4be9c6c
+SHA1: 46a790eba64bea313db40a3931411076a46ebd0a
+SHA256: 425cf913b1632abefa78138835d82815279c5546418159b84221506bbecf665b
 

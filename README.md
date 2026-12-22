@@ -9,7 +9,7 @@
 Give AI coding assistants (**Claude Desktop, Claude Code, Cursor, Google Antigravity, VS Code Copilot, Windsurf, Cline**), dashboards, and infrastructure auditors **safe, strictly read-only visibility** into your OpenMediaVault NAS—**without** giving them your `admin` password, SSH root access, or permission to modify anything.
 
 > [!NOTE]
-> **Compatibility & Upgrade Support:** `v1.1.0-1` supports both **OpenMediaVault 7 (`sandworm` / Debian 12 `bookworm` / PHP 8.2)** and **OpenMediaVault 8 (`synchrony` / Debian 13 `trixie` / PHP 8.4)**. `/ro-api.php` is served natively by OMV's own PHP-FPM location block, eliminating HTTP `502` socket mismatches across OMV 7 -> 8 in-place upgrades.
+> **Compatibility & Upgrade Support:** `v1.1.1-1` supports both **OpenMediaVault 7 (`sandworm` / Debian 12 `bookworm` / PHP 8.2)** and **OpenMediaVault 8 (`synchrony` / Debian 13 `trixie` / PHP 8.4)**. `/ro-api.php` is served natively by OMV's own PHP-FPM location block, eliminating HTTP `502` socket mismatches across OMV 7 -> 8 in-place upgrades.
 
 ---
 
@@ -401,7 +401,7 @@ Every API call includes an `_agent_feedback` block so AI agents immediately see 
 
 ```json
 "_agent_feedback": {
-  "plugin_version": "1.1.0-1",
+  "plugin_version": "1.1.1-1",
   "section": "omv_extras",
   "client_ip": "192.168.1.100",
   "timestamp": "2026-12-20T12:00:00-05:00",
@@ -509,7 +509,9 @@ openmediavault-ro-api/
 │   ├── openmediavault-ro-api.postrm                              # Non-destructive removal (preserves config.xml)
 │   ├── openmediavault-ro-api.triggers                            # activate-noawait update-workbench / restart-engined
 │   └── rules
-├── srv/salt/omv/deploy/roapi/default.sls                         # SaltStack deployment state (omv-salt deploy run roapi)
+├── srv/salt/omv/deploy/roapi/
+│   ├── init.sls                                                  # SaltStack entry point required by OMV 8 omv.deploy
+│   └── default.sls                                               # SaltStack deployment state (omv-salt deploy run roapi)
 ├── usr/share/openmediavault/
 │   ├── confdb/create.d/conf.service.roapi.sh                     # Seeds /config/services/roapi in config.xml
 │   ├── datamodels/
@@ -548,10 +550,10 @@ php -d error_reporting=E_ALL -d display_errors=1 tests/test_roapi_security.php
 
 # Build .deb package
 ./build-deb.sh
-# Output: dist/openmediavault-ro-api_1.1.0-1_all.deb
+# Output: dist/openmediavault-ro-api_1.1.1-1_all.deb
 
 # Build signed Debian APT repository (dists/sandworm, bookworm, synchrony, trixie, stable)
-./scripts/build-apt-repo.sh dist/openmediavault-ro-api_1.1.0-1_all.deb dist/apt-repo
+./scripts/build-apt-repo.sh dist/openmediavault-ro-api_1.1.1-1_all.deb dist/apt-repo
 ```
 
 Or using standard Debian build tools:
